@@ -31,7 +31,7 @@ android {
         create("demo") {
             applicationId = "com.mock.line_wnt"
             buildConfigField("boolean", "MOCK", "true")
-            resValue("string", "app_name", "line_wnt (demo)")
+            resValue("string", "app_name", "LINE WNT (demo)")
         }
     }
 

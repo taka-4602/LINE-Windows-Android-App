@@ -66,7 +66,7 @@ private val ExpressiveShapes = Shapes(
 )
 
 @Composable
-fun LineChromeTheme(content: @Composable () -> Unit) {
+fun LineWntTheme(content: @Composable () -> Unit) {
     MaterialTheme(
         colorScheme = DarkColorScheme,
         shapes = ExpressiveShapes,

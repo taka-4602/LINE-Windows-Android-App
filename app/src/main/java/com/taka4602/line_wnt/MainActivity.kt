@@ -18,7 +18,7 @@ import androidx.lifecycle.lifecycleScope
 import com.taka4602.line_wnt.data.LineRepository
 import com.taka4602.line_wnt.service.PollingService
 import com.taka4602.line_wnt.ui.AppRoot
-import com.taka4602.line_wnt.ui.theme.LineChromeTheme
+import com.taka4602.line_wnt.ui.theme.LineWntTheme
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 
@@ -64,7 +64,7 @@ class MainActivity : ComponentActivity() {
         askForNotifications()
 
         setContent {
-            LineChromeTheme {
+            LineWntTheme {
                 AppRoot(
                     pendingChatMid = pendingChatMid,
                     onPendingChatConsumed = { pendingChatMid = null },
