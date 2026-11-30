@@ -245,8 +245,7 @@ class LineClient(
             if (!resp.isSuccessful) {
                 throw LineTransportError(
                     "$endpoint HTTP ${resp.code}" +
-                        resp.header("x-lcr")?.let { " (x-lcr=$it)" }.orEmpty() +
-                        ": " + raw.decodeToString().take(200)
+                        resp.header("x-lcr")?.let { " (x-lcr=$it)" }.orEmpty()
                 )
             }
             return if (raw.isEmpty()) emptyMap() else unpackCompact(raw)
@@ -300,8 +299,7 @@ class LineClient(
             // decoder and comes back out as "bad compact protocol id", which
             // says nothing about what actually happened.
             throw LineTransportError(
-                "poll HTTP $code${lcr?.let { " (x-lcr=$it)" }.orEmpty()}: " +
-                    raw.decodeToString().take(200)
+                "poll HTTP $code${lcr?.let { " (x-lcr=$it)" }.orEmpty()}"
             )
         }
         // An empty body is not a quiet account, it is a route that is not
@@ -320,8 +318,7 @@ class LineClient(
             throw e
         } catch (e: Exception) {
             throw LineTransportError(
-                "poll returned ${raw.size} bytes that are not TCompact " +
-                    "(head=${raw.take(16).joinToString("") { "%02x".format(it) }}): ${e.message}"
+                "poll returned ${raw.size} bytes that are not TCompact"
             )
         }
         return operationsIn(result)
@@ -332,7 +329,7 @@ class LineClient(
     private fun rotateToken(newToken: String) {
         if (newToken == authToken) return
         authToken = newToken
-        Log.i(TAG, "token rotated -> ${newToken.take(20)}…")
+        Log.i(TAG, "Access token rotated")
         onTokenChanged(newToken, refreshToken)
     }
 
@@ -733,7 +730,7 @@ class LineClient(
     private fun sanitizeMids(mids: List<String>, where: String): List<String> {
         val (ok, bad) = mids.partition { it.length == MID_LENGTH }
         if (bad.isNotEmpty()) {
-            Log.w(TAG, "$where: dropped ${bad.size} mid(s) of unexpected length: ${bad.take(3)}")
+            Log.w(TAG, "$where: dropped ${bad.size} mid(s) of unexpected length")
         }
         return ok
     }
@@ -1042,8 +1039,7 @@ class LineClient(
             // was newly created.  Both are successful sends.
             if (resp.code != 200 && resp.code != 201) {
                 throw LineTransportError(
-                    "OBS upload failed: HTTP ${resp.code} " +
-                        (resp.body?.string()?.take(200).orEmpty())
+                    "OBS upload failed: HTTP ${resp.code}"
                 )
             }
             return UploadedObject(
@@ -1141,8 +1137,7 @@ class LineClient(
         uploadHttp.newCall(builder.build()).execute().use { resp ->
             if (resp.code != 200) {
                 throw LineTransportError(
-                    "OBS download failed: HTTP ${resp.code} " +
-                        (resp.body?.string()?.take(200).orEmpty())
+                    "OBS download failed: HTTP ${resp.code}"
                 )
             }
             val data = resp.body?.bytes() ?: ByteArray(0)
