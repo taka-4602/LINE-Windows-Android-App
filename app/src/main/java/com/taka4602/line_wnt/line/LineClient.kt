@@ -810,16 +810,10 @@ class LineClient(
             .sortedBy { it.createdTime ?: 0L }
     }
 
-    /**
-     * Send a text message.
-     *
-     * MID prefixes: `u` user, `c` group, `r` room.
-     *
-     * With [e2ee] left null this sends plain and, if the server answers
-     * E2EE_RETRY_ENCRYPT (82), transparently re-sends encrypted — which is what
-     * LINE's own clients do, since whether a chat is sealed is the *recipient's*
-     * setting and is not knowable up front.
-     */
+    private fun requiresSealing(to: String): Boolean =
+        outgoingRequiresSealing(to) { tInt(negotiateE2eePublicKey(to), 3) }
+
+    /** Resolve Letter Sealing before sending any text to TalkService. */
     fun sendMessage(
         to: String,
         text: String,
@@ -829,37 +823,8 @@ class LineClient(
         e2ee: Boolean? = null,
     ): Message? {
 
-        fun build(sealed: Pair<List<ByteArray>, Int>?): ByteArray {
-            val meta = contentMetadata.toMutableMap()
-            return packCompact("sendMessage", fields {
-                i32(1, nextReqId())
-                struct(2) {
-                    str(2, to)
-                    i64(5, 0L)              // createdTime
-                    i64(6, 0L)              // deliveredTime
-                    bool(14, false)         // hasContent
-                    i32(15, contentType)
-                    byte(19, 0)             // sessionId
-                    if (sealed == null) {
-                        str(10, text)
-                    } else {
-                        val (chunks, specVersion) = sealed
-                        // Must match the version baked into the AAD, not a
-                        // constant: the recipient rebuilds the AAD from this.
-                        meta["e2eeVersion"] = specVersion.toString()
-                        meta["contentType"] = contentType.toString()
-                        meta["e2eeMark"] = "2"
-                        binList(20, chunks)
-                    }
-                    strMap(18, meta)
-                    if (replyTo != null) {
-                        str(21, replyTo)
-                        i32(22, MessageRelationType.REPLY)
-                        i32(24, 1)          // relatedMessageServiceCode
-                    }
-                }
-            })
-        }
+        fun build(sealed: Pair<List<ByteArray>, Int>?) =
+            buildOutgoingMessage(to, text, contentType, contentMetadata, replyTo, sealed)
 
         fun post(body: ByteArray) = try {
             postTalk(EP_TALK, body)
@@ -878,18 +843,46 @@ class LineClient(
             post(build(encryptE2eeText(to, text, contentType, refreshGroupKey = true)))
         }
 
-        if (e2ee == true) return echoed(postSealed(), text)
-
-        val res = try {
-            postTalk(EP_TALK, build(null))
-        } catch (err: LineServiceError) {
-            if (err.code != ERR_E2EE_RETRY_ENCRYPT || e2ee == false) {
-                throw LineServiceError(err.code, "${err.message} (from sendMessage)")
-            }
-            Log.i(TAG, "$to is letter-sealed; re-sending encrypted.")
-            postSealed()
-        }
+        val sticker = contentType == ContentType.STICKER && text.isEmpty()
+        require(e2ee != false || sticker) { "Plaintext override is restricted to sticker metadata." }
+        val sealed = e2ee == true || (!sticker && requiresSealing(to))
+        val res = if (sealed) postSealed() else post(build(null))
         return echoed(res, text)
+    }
+
+    private fun buildOutgoingMessage(
+        to: String, text: String, contentType: Int, contentMetadata: Map<String, String>,
+        replyTo: String?, sealed: Pair<List<ByteArray>, Int>?,
+    ): ByteArray {
+        val meta = contentMetadata.toMutableMap()
+        return packCompact("sendMessage", fields {
+            i32(1, nextReqId())
+            struct(2) {
+                str(2, to)
+                i64(5, 0L)              // createdTime
+                i64(6, 0L)              // deliveredTime
+                bool(14, false)         // hasContent
+                i32(15, contentType)
+                byte(19, 0)             // sessionId
+                if (sealed == null) {
+                    str(10, text)
+                } else {
+                    val (chunks, specVersion) = sealed
+                    // Must match the version baked into the AAD, not a
+                    // constant: the recipient rebuilds the AAD from this.
+                    meta["e2eeVersion"] = specVersion.toString()
+                    meta["contentType"] = contentType.toString()
+                    meta["e2eeMark"] = "2"
+                    binList(20, chunks)
+                }
+                strMap(18, meta)
+                if (replyTo != null) {
+                    str(21, replyTo)
+                    i32(22, MessageRelationType.REPLY)
+                    i32(24, 1)          // relatedMessageServiceCode
+                }
+            }
+        })
     }
 
     /**
@@ -966,7 +959,7 @@ class LineClient(
     // -- object storage (images) -------------------------------------------
 
     /** What an OBS upload hands back. */
-    data class UploadedObject(val objectId: String, val hash: String)
+    data class UploadedObject(val objectId: String, val hash: String, val messageId: String? = null)
 
     private var obsToken: String? = null
 
@@ -989,17 +982,9 @@ class LineClient(
     /**
      * Send an image, video, audio clip or file.
      *
-     * There is no "attach a file to a message" call: the recipient travels in
-     * the upload parameters as `tomid`, so **the upload itself creates the
-     * message**.  That is why this returns an object id rather than a [Message].
-     *
-     * [durationMs] applies to video and audio.  CHRLINE sets it when forwarding
-     * but never on a direct upload, so whether LINE needs it here is
-     * unconfirmed — send it if clip lengths come out wrong.
-     *
-     * Only works for chats that accept unencrypted media.  A letter-sealed chat
-     * rejects a plain upload exactly as it rejects plain text, and the
-     * encrypted-media flow is not implemented.
+     * The plaintext upload posts directly into the chat. In a sealed chat, upload
+     * authenticated ciphertext and its sidecars first, then send the E2EE message
+     * that gives the recipient the object ID, filename and decryption key.
      */
     fun sendMedia(
         to: String,
@@ -1007,9 +992,38 @@ class LineClient(
         mediaType: String = "image",
         name: String,
         durationMs: Long? = null,
+        mimeType: String? = null,
     ): UploadedObject {
         require(data.isNotEmpty()) { "No media data to send." }
         require(mediaType in MEDIA_TYPES) { "Unsupported media type: $mediaType" }
+
+        if (requiresSealing(to)) {
+            require(!to.startsWith("r")) { "Encrypted attachments are unsupported in legacy rooms." }
+            return sendSealedMedia(data, mediaType, mimeType, durationMs,
+                upload = { part ->
+                    val params = mutableListOf("type" to "file", "ver" to "2.0", "name" to part.name)
+                    if (mediaType == "gif") params += "cat" to "original"
+                    uploadObject(part.path, part.bytes, params, part.mime)
+                },
+                prepare = { key, contentType ->
+                    val payload = JSONObject().put("keyMaterial", key.b64()).put("fileName", name)
+                    val sealed = encryptE2eePayload(to, payload, contentType)
+                    val announce: (Map<String, String>) -> String = { metadata ->
+                        fun post(chunks: Pair<List<ByteArray>, Int>): String {
+                            val reply = postTalk(EP_TALK, buildOutgoingMessage(to, "", contentType, metadata, null, chunks))
+                            return attachmentMessageId(reply)
+                        }
+                        try {
+                            post(sealed)
+                        } catch (e: LineServiceError) {
+                            if (e.code != ERR_OLD_GROUP_KEY || !to.startsWith("c")) throw e
+                            post(encryptE2eePayload(to, payload, contentType, refreshGroupKey = true))
+                        }
+                    }
+                    announce
+                },
+            )
+        }
 
         val fields = mutableListOf(
             // A GIF goes up as an image with the original category, or LINE
@@ -1024,16 +1038,16 @@ class LineClient(
         if (mediaType == "gif") fields += "cat" to "original"
         if (durationMs != null) fields += "duration" to durationMs.toString()
 
-        val params = obsParamsJson(*fields.toTypedArray())
+        return uploadObject(EP_OBS, data, fields, "application/octet-stream")
+    }
 
-        val req = Request.Builder()
-            .url(HOST_GW + EP_OBS)
-            .post(data.toRequestBody(OCTET_STREAM))
-            .header("User-Agent", USER_AGENT)
-            .header("X-Line-Application", APP_NAME)
-            .header("X-Line-Access", obsAccessToken())
-            .header("X-Line-Mid", mid)
-            .header("x-lal", "ja_JP")
+    private fun uploadObject(
+        path: String, data: ByteArray, fields: List<Pair<String, String>>, mime: String,
+    ): UploadedObject {
+        val params = obsParamsJson(*fields.toTypedArray())
+        val req = obsHeaders(Request.Builder())
+            .url(HOST_GW + path)
+            .post(data.toRequestBody(mime.toMediaType()))
             .header("X-Obs-Params", params.toByteArray().b64())
             .build()
 
@@ -1073,32 +1087,6 @@ class LineClient(
         })
         val payload = obsParamsJson("message" to inner.b64())
         return payload.toByteArray().b64()
-    }
-
-    /**
-     * Undo the file encryption used for media in sealed chats.
-     *
-     * HKDF-SHA256 over the key material yields encKey/macKey/nonce, then
-     * AES-CTR.  The uploader appends a 32-byte HMAC of the ciphertext; it is
-     * stripped only when it verifies, so this still works if a future server
-     * stops appending one.
-     */
-    private fun decryptKeyMaterial(data: ByteArray, keyMaterial: ByteArray): ByteArray {
-        val t = Crypto.hkdfSha256(keyMaterial, "FileEncryption".toByteArray(), 32 + 32 + 12)
-        val encKey = t.copyOfRange(0, 32)
-        val macKey = t.copyOfRange(32, 64)
-        val nonce = t.copyOfRange(64, 76)
-
-        var body = data
-        if (data.size > 32) {
-            val expected = Crypto.hmacSha256(macKey, data.copyOfRange(0, data.size - 32))
-            if (Crypto.constantTimeEquals(expected, data.copyOfRange(data.size - 32, data.size))) {
-                body = data.copyOfRange(0, data.size - 32)
-            } else {
-                Log.w(TAG, "media MAC did not verify; decrypting as-is")
-            }
-        }
-        return Crypto.aesCtr(encKey, nonce, body)
     }
 
     /**
@@ -1151,7 +1139,7 @@ class LineClient(
             val keyMaterial = e2eePayload(msg).optString("keyMaterial")
                 .takeIf { it.isNotEmpty() }
                 ?: error("Sealed media message $messageId carried no keyMaterial.")
-            return decryptKeyMaterial(data, keyMaterial.unb64())
+            return Crypto.decryptMedia(data, keyMaterial.unb64(), video = !preview && msg.contentType == ContentType.VIDEO)
         }
     }
 
@@ -1381,10 +1369,13 @@ class LineClient(
      * A peer's current E2EE public key.  specVersion -1 means the peer cannot
      * do E2EE at all.
      */
-    fun negotiateE2eePublicKey(peerMid: String): Map<Int, Any?> =
-        peerNegotiationCache.getOrPut(peerMid) {
-            callTalk("negotiateE2EEPublicKey", fields { str(2, peerMid) })
-        }
+    fun negotiateE2eePublicKey(peerMid: String): Map<Int, Any?> {
+        peerNegotiationCache[peerMid]?.let { return it }
+        val result = callTalk("negotiateE2EEPublicKey", fields { str(2, peerMid) })
+        // An unsealed peer may enable Letter Sealing before our next send.
+        if (tInt(result, 3) == 2) peerNegotiationCache[peerMid] = result
+        return result
+    }
 
     /**
      * Our own E2EE identity key.  Tries the mid-keyed file, then falls back to
@@ -1498,6 +1489,10 @@ class LineClient(
      */
     private fun encryptE2eeText(
         to: String, text: String, contentType: Int, refreshGroupKey: Boolean = false,
+    ): Pair<List<ByteArray>, Int> = encryptE2eePayload(to, JSONObject().put("text", text), contentType, refreshGroupKey)
+
+    private fun encryptE2eePayload(
+        to: String, payload: JSONObject, contentType: Int, refreshGroupKey: Boolean = false,
     ): Pair<List<ByteArray>, Int> {
         val self = loadSelfKey() ?: error(
             "No E2EE key available. It is only handed out during a PIN login — sign out, " +
@@ -1523,8 +1518,8 @@ class LineClient(
         } else {
             val peer = negotiateE2eePublicKey(to)
             val negotiated = tInt(peer, 3)
-            if (negotiated == -1) error("$to does not support E2EE.")
-            specVersion = negotiated ?: 2
+            check(negotiated == 2) { "Unsupported Letter Sealing version." }
+            specVersion = 2
 
             receiverKeyId = tInt(peer, 2, 2) ?: error("Bad peer key for $to")
             receiverKey = asBytes(tGet(peer, 2, 4))
@@ -1539,8 +1534,7 @@ class LineClient(
         val aad = to.toByteArray() + mid.toByteArray() +
             Crypto.i32be(self.keyId) + Crypto.i32be(receiverKeyId) +
             Crypto.i32be(specVersion) + Crypto.i32be(contentType)
-        val payload = JSONObject().put("text", text).toString().toByteArray()
-        val enc = Crypto.aesGcmEncrypt(gcmKey, nonce, payload, aad)
+        val enc = Crypto.aesGcmEncrypt(gcmKey, nonce, payload.toString().toByteArray(Charsets.UTF_8), aad)
 
         return listOf(
             salt, enc, nonce, Crypto.i32be(self.keyId), Crypto.i32be(receiverKeyId)

@@ -13,7 +13,6 @@ import com.taka4602.line_wnt.line.ContentType
 import com.taka4602.line_wnt.line.Crypto
 import com.taka4602.line_wnt.line.LineClient
 import com.taka4602.line_wnt.line.LineServiceError
-import com.taka4602.line_wnt.line.LineTransportError
 import com.taka4602.line_wnt.line.Message
 import com.taka4602.line_wnt.line.MessageRelationType
 import com.taka4602.line_wnt.line.OpType
@@ -1441,28 +1440,18 @@ object LineRepository {
      * append locally — the conversation is re-read afterwards to pick it up.
      */
     fun sendMedia(chatMid: String, uri: Uri) {
-        if (client == null || _sendingImage.value) return
+        if (client == null || !_sendingImage.compareAndSet(false, true)) return
         scope.launch {
-            _sendingImage.value = true
             try {
                 val mime = appContext.contentResolver.getType(uri).orEmpty()
                 val isVideo = mime.startsWith("video")
                 val isGif = mime == "image/gif"
 
-                val data = withContext(Dispatchers.IO) {
-                    appContext.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                } ?: error("Could not read the selected file.")
-
-                // The whole file is held in memory to be sent in one request,
-                // so refuse anything that would risk the heap rather than
-                // failing halfway through the upload.
-                val cap = if (isVideo) MAX_VIDEO_BYTES else MAX_IMAGE_BYTES
-                if (data.size > cap) {
-                    error(
-                        "That file is ${data.size / 1_000_000}MB; " +
-                            "the limit is ${cap / 1_000_000}MB."
-                    )
-                }
+                val runtime = Runtime.getRuntime()
+                val available = runtime.maxMemory() - (runtime.totalMemory() - runtime.freeMemory())
+                val cap = attachmentReadLimit(if (isVideo) MAX_VIDEO_BYTES else MAX_IMAGE_BYTES, available)
+                val data = appContext.contentResolver.openInputStream(uri)?.use { readAttachment(it, cap) }
+                    ?: error("Could not read the selected file.")
 
                 val mediaType = when {
                     isVideo -> "video"
@@ -1474,17 +1463,17 @@ object LineRepository {
                 val duration = if (isVideo) videoDurationMs(uri) else null
 
                 val before = messageIdsIn(chatMid)
-                authed {
+                val receipt = authed {
                     withContext(Dispatchers.IO) {
-                        it.sendMedia(chatMid, data, mediaType, name, duration)
+                        it.sendMedia(chatMid, data, mediaType, name, duration, mime)
                     }
                 } ?: error("Not signed in.")
 
                 _status.value = if (isVideo) "Video sent" else "Image sent"
-                awaitUploadedMessage(chatMid, before)
+                awaitUploadedMessage(chatMid, before, receipt.messageId)
             } catch (e: Exception) {
                 Log.w(TAG, "media send failed", e)
-                _status.value = imageFailureMessage(e)
+                _status.value = e.messageForUser()
             } finally {
                 _sendingImage.value = false
             }
@@ -1502,11 +1491,13 @@ object LineRepository {
      * usually comes back without it, which left the conversation looking as
      * though nothing had been sent.
      */
-    private suspend fun awaitUploadedMessage(chatMid: String, before: Set<String>) {
+    private suspend fun awaitUploadedMessage(chatMid: String, before: Set<String>, messageId: String?) {
         val c = client ?: return
         repeat(UPLOAD_SYNC_ATTEMPTS) {
             runCatching { fetchMessages(c, chatMid, OPEN_CHAT_COUNT) }
-            if ((messageIdsIn(chatMid) - before).isNotEmpty()) return
+            val ids = messageIdsIn(chatMid)
+            val found = messageId?.let { it in ids } ?: ids.any { it !in before }
+            if (found) return
             delay(UPLOAD_SYNC_DELAY_MS)
         }
         Log.d(TAG, "uploaded message has not appeared in $chatMid yet")
@@ -1546,8 +1537,8 @@ object LineRepository {
     fun mediaKey(messageId: String?, preview: Boolean): String =
         "$messageId@${if (preview) "preview" else "original"}"
 
-    private fun mediaFile(messageId: String, preview: Boolean): File {
-        val dir = File(appContext.filesDir, "media").apply { mkdirs() }
+    private fun mediaFile(messageId: String, preview: Boolean, sealed: Boolean): File {
+        val dir = File(appContext.filesDir, if (sealed) "media/verified" else "media").apply { mkdirs() }
         return File(dir, "${messageId}_${if (preview) "preview" else "original"}")
     }
 
@@ -1565,7 +1556,8 @@ object LineRepository {
         val key = mediaKey(id, preview)
         if (_media.value[key] != null) return
 
-        val cached = mediaFile(id, preview)
+        val sealed = !msg.chunks.isNullOrEmpty()
+        val cached = mediaFile(id, preview, sealed)
         if (cached.exists() && cached.length() > 0) {
             _media.value = _media.value + (key to MediaState.Ready(cached))
             return
@@ -1596,7 +1588,7 @@ object LineRepository {
                 // the original — so file it under that key too and spare the
                 // viewer a second download of the same bytes.
                 if (fetched.fellBackToOriginal) {
-                    val originalFile = mediaFile(id, preview = false)
+                    val originalFile = mediaFile(id, preview = false, sealed = sealed)
                     withContext(Dispatchers.IO) { cached.copyTo(originalFile, overwrite = true) }
                     _media.value = _media.value +
                         (mediaKey(id, preview = false) to MediaState.Ready(originalFile))
@@ -1668,20 +1660,6 @@ object LineRepository {
     fun retryMedia(msg: Message, preview: Boolean) {
         _media.value = _media.value - mediaKey(msg.id, preview)
         requestMedia(msg, preview)
-    }
-
-    /**
-     * A failed upload gives back an HTTP status and little else, and much the
-     * likeliest cause is a letter-sealed chat — those reject a plain upload the
-     * same way they reject plain text.
-     */
-    private fun imageFailureMessage(e: Exception): String {
-        val base = e.messageForUser()
-        return if (e is LineTransportError) {
-            "$base — if this chat is letter-sealed, plain image upload is not supported."
-        } else {
-            base
-        }
     }
 
     private fun fileNameOf(uri: Uri): String? = runCatching {

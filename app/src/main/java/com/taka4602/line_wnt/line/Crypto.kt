@@ -143,6 +143,55 @@ object Crypto {
         return out
     }
 
+    /** Video streaming authenticates the concatenated SHA-256 digest of each 128 KiB chunk. */
+    internal fun videoChunkDigests(body: ByteArray, size: Int = body.size): ByteArray {
+        val chunk = 128 * 1024
+        val result = java.io.ByteArrayOutputStream()
+        val digest = MessageDigest.getInstance("SHA-256")
+        var offset = 0
+        while (offset < size) {
+            val length = minOf(chunk, size - offset)
+            digest.update(body, offset, length)
+            result.write(digest.digest())
+            offset += length
+        }
+        return result.toByteArray()
+    }
+
+    internal data class EncryptedMedia(val objectBytes: ByteArray, val chunkHashes: ByteArray?)
+
+    internal fun encryptMedia(data: ByteArray, keyMaterial: ByteArray, video: Boolean): EncryptedMedia {
+        require(keyMaterial.size == 32)
+        val keys = hkdfSha256(keyMaterial, "FileEncryption".toByteArray(), 76)
+        // Encrypt directly into the tagged object. A large video already occupies one full input buffer.
+        val objectBytes = ByteArray(Math.addExact(data.size, 32))
+        val cipher = Cipher.getInstance("AES/CTR/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(keys, 0, 32, "AES"),
+            IvParameterSpec(keys.copyOfRange(64, 76).copyOf(16)))
+        check(cipher.doFinal(data, 0, data.size, objectBytes, 0) == data.size)
+        val hashes = if (video) videoChunkDigests(objectBytes, data.size) else null
+        val mac = javax.crypto.Mac.getInstance("HmacSHA256").apply {
+            init(SecretKeySpec(keys, 32, 32, "HmacSHA256"))
+            if (hashes == null) update(objectBytes, 0, data.size) else update(hashes)
+        }
+        mac.doFinal(objectBytes, data.size)
+        return EncryptedMedia(objectBytes, hashes)
+    }
+
+    fun decryptMedia(data: ByteArray, keyMaterial: ByteArray, video: Boolean = false): ByteArray {
+        require(data.size >= 32) { "Sealed attachment is missing its authentication tag." }
+        val keys = hkdfSha256(keyMaterial, "FileEncryption".toByteArray(), 76)
+        val body = data.copyOfRange(0, data.size - 32)
+        val macKey = keys.copyOfRange(32, 64)
+        val tag = data.copyOfRange(body.size, data.size)
+        val authenticated = constantTimeEquals(hmacSha256(macKey, body), tag) ||
+            (video && constantTimeEquals(hmacSha256(macKey, videoChunkDigests(body)), tag))
+        require(authenticated) {
+            "Sealed attachment failed authentication."
+        }
+        return aesCtr(keys.copyOfRange(0, 32), keys.copyOfRange(64, 76), body)
+    }
+
     /**
      * AES-CTR with a 12-byte nonce, which is how pycryptodome's
      * `AES.new(key, MODE_CTR, nonce=…)` builds its counter block: the nonce
