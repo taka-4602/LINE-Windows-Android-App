@@ -1076,32 +1076,6 @@ class LineClient(
     }
 
     /**
-     * Undo the file encryption used for media in sealed chats.
-     *
-     * HKDF-SHA256 over the key material yields encKey/macKey/nonce, then
-     * AES-CTR.  The uploader appends a 32-byte HMAC of the ciphertext; it is
-     * stripped only when it verifies, so this still works if a future server
-     * stops appending one.
-     */
-    private fun decryptKeyMaterial(data: ByteArray, keyMaterial: ByteArray): ByteArray {
-        val t = Crypto.hkdfSha256(keyMaterial, "FileEncryption".toByteArray(), 32 + 32 + 12)
-        val encKey = t.copyOfRange(0, 32)
-        val macKey = t.copyOfRange(32, 64)
-        val nonce = t.copyOfRange(64, 76)
-
-        var body = data
-        if (data.size > 32) {
-            val expected = Crypto.hmacSha256(macKey, data.copyOfRange(0, data.size - 32))
-            if (Crypto.constantTimeEquals(expected, data.copyOfRange(data.size - 32, data.size))) {
-                body = data.copyOfRange(0, data.size - 32)
-            } else {
-                Log.w(TAG, "media MAC did not verify; decrypting as-is")
-            }
-        }
-        return Crypto.aesCtr(encKey, nonce, body)
-    }
-
-    /**
      * Download the object attached to a message.
      *
      * Media lives in object storage keyed by the message id, not inside the
@@ -1151,7 +1125,7 @@ class LineClient(
             val keyMaterial = e2eePayload(msg).optString("keyMaterial")
                 .takeIf { it.isNotEmpty() }
                 ?: error("Sealed media message $messageId carried no keyMaterial.")
-            return decryptKeyMaterial(data, keyMaterial.unb64())
+            return Crypto.decryptMedia(data, keyMaterial.unb64(), video = !preview && msg.contentType == ContentType.VIDEO)
         }
     }
 

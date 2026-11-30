@@ -77,10 +77,33 @@ class MediaCryptoTest {
             "4cb3a7d13f841d64cd429178aaae" +
             "65360b4bc2b852b4b16c76d3bc4e53946c2106fc4cffcf32717763aeb54a176b").bytes()
 
+        val plaintext = "hello media payload, long enough to span a block or two".repeat(2)
+        assertArrayEquals(plaintext.toByteArray(), Crypto.decryptMedia(withMac, keyMaterial))
+        for (invalid in listOf(
+            withMac.copyOf().also { it[0] = 0 },
+            withMac.copyOf().also { it[it.lastIndex] = 0 },
+            withMac.copyOf(withMac.size - 1),
+            ByteArray(31),
+        )) {
+            org.junit.Assert.assertThrows(IllegalArgumentException::class.java) {
+                Crypto.decryptMedia(invalid, keyMaterial)
+            }
+        }
         val body = withMac.copyOfRange(0, withMac.size - 32)
         val tag = withMac.copyOfRange(withMac.size - 32, withMac.size)
         assertTrue(Crypto.constantTimeEquals(Crypto.hmacSha256(macKey, body), tag))
         assertFalse(Crypto.constantTimeEquals(Crypto.hmacSha256(macKey, body + 1), tag))
+    }
+
+    @Test
+    fun `video original authenticates every chunk`() {
+        val body = ByteArray(128 * 1024 + 7) { it.toByte() }
+        val data = body + "55d329d9198673780669404cc9dd3dcd909a2addd997bf5d94765e80bfd891d3".bytes()
+        assertEquals(body.size, Crypto.decryptMedia(data, keyMaterial, video = true).size)
+        data[body.lastIndex] = 0
+        org.junit.Assert.assertThrows(IllegalArgumentException::class.java) {
+            Crypto.decryptMedia(data, keyMaterial, video = true)
+        }
     }
 
     /** The struct that authorises a sealed download: id at 4, empty list at 27. */

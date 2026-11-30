@@ -1546,8 +1546,8 @@ object LineRepository {
     fun mediaKey(messageId: String?, preview: Boolean): String =
         "$messageId@${if (preview) "preview" else "original"}"
 
-    private fun mediaFile(messageId: String, preview: Boolean): File {
-        val dir = File(appContext.filesDir, "media").apply { mkdirs() }
+    private fun mediaFile(messageId: String, preview: Boolean, sealed: Boolean): File {
+        val dir = File(appContext.filesDir, if (sealed) "media/verified" else "media").apply { mkdirs() }
         return File(dir, "${messageId}_${if (preview) "preview" else "original"}")
     }
 
@@ -1565,7 +1565,8 @@ object LineRepository {
         val key = mediaKey(id, preview)
         if (_media.value[key] != null) return
 
-        val cached = mediaFile(id, preview)
+        val sealed = !msg.chunks.isNullOrEmpty()
+        val cached = mediaFile(id, preview, sealed)
         if (cached.exists() && cached.length() > 0) {
             _media.value = _media.value + (key to MediaState.Ready(cached))
             return
@@ -1596,7 +1597,7 @@ object LineRepository {
                 // the original — so file it under that key too and spare the
                 // viewer a second download of the same bytes.
                 if (fetched.fellBackToOriginal) {
-                    val originalFile = mediaFile(id, preview = false)
+                    val originalFile = mediaFile(id, preview = false, sealed = sealed)
                     withContext(Dispatchers.IO) { cached.copyTo(originalFile, overwrite = true) }
                     _media.value = _media.value +
                         (mediaKey(id, preview = false) to MediaState.Ready(originalFile))

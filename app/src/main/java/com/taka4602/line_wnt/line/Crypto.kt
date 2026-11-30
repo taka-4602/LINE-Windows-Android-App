@@ -143,6 +143,35 @@ object Crypto {
         return out
     }
 
+    /** Video streaming authenticates the concatenated SHA-256 digest of each 128 KiB chunk. */
+    internal fun videoChunkDigests(body: ByteArray): ByteArray {
+        val chunk = 128 * 1024
+        val result = java.io.ByteArrayOutputStream()
+        val digest = MessageDigest.getInstance("SHA-256")
+        var offset = 0
+        while (offset < body.size) {
+            val length = minOf(chunk, body.size - offset)
+            digest.update(body, offset, length)
+            result.write(digest.digest())
+            offset += length
+        }
+        return result.toByteArray()
+    }
+
+    fun decryptMedia(data: ByteArray, keyMaterial: ByteArray, video: Boolean = false): ByteArray {
+        require(data.size >= 32) { "Sealed attachment is missing its authentication tag." }
+        val keys = hkdfSha256(keyMaterial, "FileEncryption".toByteArray(), 76)
+        val body = data.copyOfRange(0, data.size - 32)
+        val macKey = keys.copyOfRange(32, 64)
+        val tag = data.copyOfRange(body.size, data.size)
+        val authenticated = constantTimeEquals(hmacSha256(macKey, body), tag) ||
+            (video && constantTimeEquals(hmacSha256(macKey, videoChunkDigests(body)), tag))
+        require(authenticated) {
+            "Sealed attachment failed authentication."
+        }
+        return aesCtr(keys.copyOfRange(0, 32), keys.copyOfRange(64, 76), body)
+    }
+
     /**
      * AES-CTR with a 12-byte nonce, which is how pycryptodome's
      * `AES.new(key, MODE_CTR, nonce=…)` builds its counter block: the nonce
