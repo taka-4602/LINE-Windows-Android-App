@@ -79,6 +79,16 @@ class MainActivity : ComponentActivity() {
         pendingChatMid = intent.getStringExtra(EXTRA_CHAT_MID)
     }
 
+    override fun onStart() {
+        super.onStart()
+        PollingService.uiVisible = true
+    }
+
+    override fun onStop() {
+        PollingService.uiVisible = false
+        super.onStop()
+    }
+
     override fun onPause() {
         super.onPause()
         // While the app is backgrounded every chat counts as closed, so an

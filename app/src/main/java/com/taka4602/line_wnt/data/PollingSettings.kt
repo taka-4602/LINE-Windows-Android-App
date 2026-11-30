@@ -138,6 +138,17 @@ enum class PollingInterval(
     }
 }
 
+/** Increase the gap between background requests while preserving off and longer user settings. */
+internal fun pollingDelay(interval: PollingInterval, configured: Long, interactive: Boolean): Long {
+    if (interactive || configured == 0L) return configured
+    val floor = when (interval) {
+        PollingInterval.ShortPoll, PollingInterval.FallbackCheck -> 30_000L
+        PollingInterval.SafetyNetCheck -> 60_000L
+        else -> 0L
+    }
+    return maxOf(configured, floor)
+}
+
 /**
  * The stored overrides, on the same SharedPreferences file as the rest of
  * [SessionStore].

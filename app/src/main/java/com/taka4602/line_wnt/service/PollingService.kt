@@ -5,11 +5,13 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
+import android.os.PowerManager
 import android.os.IBinder
 import android.util.Log
 import androidx.annotation.RequiresApi
 import androidx.core.app.ServiceCompat
 import com.taka4602.line_wnt.data.LineRepository
+import com.taka4602.line_wnt.data.pollingDelay
 import com.taka4602.line_wnt.data.PollingInterval
 import com.taka4602.line_wnt.line.ChatSummary
 import com.taka4602.line_wnt.line.LineClient
@@ -40,6 +42,7 @@ import kotlinx.coroutines.withContext
  */
 class PollingService : Service() {
 
+    private val powerManager by lazy { getSystemService(PowerManager::class.java) }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var pollJob: Job? = null
     private lateinit var notifier: Notifier
@@ -234,6 +237,8 @@ class PollingService : Service() {
             val pace = interval(
                 if (shortPolling) PollingInterval.ShortPoll else PollingInterval.LongPollFloor
             )
+            if (shortPolling && pace == 0L) throw ShortPollDisabled(client.activePollRoute?.toString())
+            if (!shortPolling && pace == 0L) return
             val remaining = pace - elapsed
             if (remaining > 0) delay(remaining)
         }
@@ -306,7 +311,7 @@ class PollingService : Service() {
             return
         }
 
-        startInForeground("Checking every ${interval(PollingInterval.FallbackCheck) / 1000}s")
+        startInForeground("Checking for messages")
 
         // At least one check before handing back, so a zero-length session means
         // "check once, then re-probe" rather than "do nothing, then re-probe".
@@ -395,7 +400,12 @@ class PollingService : Service() {
         super.onDestroy()
     }
 
+    private fun interval(which: PollingInterval): Long =
+        pollingDelay(which, LineRepository.sessionStore.polling.millis(which), uiVisible && powerManager.isInteractive)
+
     companion object {
+        @Volatile internal var uiVisible = false
+
         private const val TAG = "PollingService"
 
         /** Shown wherever the service is not running because the user said so. */
@@ -429,15 +439,6 @@ class PollingService : Service() {
          * candidate list, so this must never be zero.
          */
         private const val PROBE_BACKOFF_MS = 30_000L
-
-        /**
-         * The cadences below are user-settable — see [PollingInterval] for what
-         * each one paces and what it defaults to.  They are read per tick rather
-         * than once, so an edit in Settings applies without restarting this
-         * service.
-         */
-        private fun interval(which: PollingInterval): Long =
-            LineRepository.sessionStore.polling.millis(which)
 
         fun start(context: Context) {
             if (!LineRepository.sessionStore.polling.deliveryEnabled) {
