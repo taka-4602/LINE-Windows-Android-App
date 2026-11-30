@@ -810,16 +810,10 @@ class LineClient(
             .sortedBy { it.createdTime ?: 0L }
     }
 
-    /**
-     * Send a text message.
-     *
-     * MID prefixes: `u` user, `c` group, `r` room.
-     *
-     * With [e2ee] left null this sends plain and, if the server answers
-     * E2EE_RETRY_ENCRYPT (82), transparently re-sends encrypted — which is what
-     * LINE's own clients do, since whether a chat is sealed is the *recipient's*
-     * setting and is not knowable up front.
-     */
+    private fun requiresSealing(to: String): Boolean =
+        outgoingRequiresSealing(to) { tInt(negotiateE2eePublicKey(to), 3) }
+
+    /** Resolve Letter Sealing before sending any text to TalkService. */
     fun sendMessage(
         to: String,
         text: String,
@@ -878,17 +872,10 @@ class LineClient(
             post(build(encryptE2eeText(to, text, contentType, refreshGroupKey = true)))
         }
 
-        if (e2ee == true) return echoed(postSealed(), text)
-
-        val res = try {
-            postTalk(EP_TALK, build(null))
-        } catch (err: LineServiceError) {
-            if (err.code != ERR_E2EE_RETRY_ENCRYPT || e2ee == false) {
-                throw LineServiceError(err.code, "${err.message} (from sendMessage)")
-            }
-            Log.i(TAG, "$to is letter-sealed; re-sending encrypted.")
-            postSealed()
-        }
+        val sticker = contentType == ContentType.STICKER && text.isEmpty()
+        require(e2ee != false || sticker) { "Plaintext override is restricted to sticker metadata." }
+        val sealed = e2ee == true || (!sticker && requiresSealing(to))
+        val res = if (sealed) postSealed() else post(build(null))
         return echoed(res, text)
     }
 
@@ -1009,6 +996,7 @@ class LineClient(
         durationMs: Long? = null,
     ): UploadedObject {
         require(data.isNotEmpty()) { "No media data to send." }
+        check(!requiresSealing(to)) { "Encrypted attachment uploads are not supported yet." }
         require(mediaType in MEDIA_TYPES) { "Unsupported media type: $mediaType" }
 
         val fields = mutableListOf(
@@ -1381,10 +1369,13 @@ class LineClient(
      * A peer's current E2EE public key.  specVersion -1 means the peer cannot
      * do E2EE at all.
      */
-    fun negotiateE2eePublicKey(peerMid: String): Map<Int, Any?> =
-        peerNegotiationCache.getOrPut(peerMid) {
-            callTalk("negotiateE2EEPublicKey", fields { str(2, peerMid) })
-        }
+    fun negotiateE2eePublicKey(peerMid: String): Map<Int, Any?> {
+        peerNegotiationCache[peerMid]?.let { return it }
+        val result = callTalk("negotiateE2EEPublicKey", fields { str(2, peerMid) })
+        // An unsealed peer may enable Letter Sealing before our next send.
+        if (tInt(result, 3) == 2) peerNegotiationCache[peerMid] = result
+        return result
+    }
 
     /**
      * Our own E2EE identity key.  Tries the mid-keyed file, then falls back to
@@ -1523,8 +1514,8 @@ class LineClient(
         } else {
             val peer = negotiateE2eePublicKey(to)
             val negotiated = tInt(peer, 3)
-            if (negotiated == -1) error("$to does not support E2EE.")
-            specVersion = negotiated ?: 2
+            check(negotiated == 2) { "Unsupported Letter Sealing version." }
+            specVersion = 2
 
             receiverKeyId = tInt(peer, 2, 2) ?: error("Bad peer key for $to")
             receiverKey = asBytes(tGet(peer, 2, 4))
