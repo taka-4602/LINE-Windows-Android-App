@@ -474,7 +474,7 @@ class LineClient(
         var secret: ByteArray? =
             Crypto.aesEcbEncrypt(Crypto.sha256(pincode.toByteArray()), pubKey)
 
-        val cert = store.loadCert(email)
+        val cert = store.loginCertificate(email)
 
         var res = try {
             loginV2(keynm, encData, secret, cert, null)
@@ -603,7 +603,7 @@ class LineClient(
             token = sqr, extra = mapOf("x-lst" to "150000"))
 
         // certificate path: first login has none -> PIN fallback
-        val savedCert = store.loadCert("qr")
+        val savedCert = store.loginCertificate("qr")
         val verified = try {
             sqCall("/acct/lgn/sq/v1", "verifyCertificate", fields {
                 struct(1) { str(1, sqr); savedCert?.let { str(2, it) } }
@@ -1416,7 +1416,7 @@ class LineClient(
     fun selfKey(): E2eeKey? = loadSelfKey()
 
     /** True when the QR login certificate is on disk and PIN-free login should work. */
-    fun hasQrCert(): Boolean = store.loadCert("qr") != null
+    fun hasQrCert(): Boolean = store.loginCertificate("qr") != null
 
     private fun peerPublicKey(peerMid: String, keyId: Int): ByteArray {
         peerPubCache[keyId]?.let { return it }

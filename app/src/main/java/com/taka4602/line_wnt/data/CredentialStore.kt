@@ -1,15 +1,8 @@
 package com.taka4602.line_wnt.data
 
 import android.content.Context
-import android.security.keystore.KeyGenParameterSpec
-import android.security.keystore.KeyProperties
-import android.util.Base64
 import android.util.Log
-import java.security.KeyStore
-import javax.crypto.Cipher
-import javax.crypto.KeyGenerator
-import javax.crypto.SecretKey
-import javax.crypto.spec.GCMParameterSpec
+import com.taka4602.line_wnt.storage.DeviceCipher
 
 /**
  * Email and password kept for unattended re-login.
@@ -37,7 +30,7 @@ class CredentialStore(context: Context) {
         try {
             prefs.edit()
                 .putString(KEY_EMAIL, email)
-                .putString(KEY_PASSWORD, encrypt(password))
+                .putString(KEY_PASSWORD, DeviceCipher.encrypt(password))
                 .apply()
         } catch (e: Exception) {
             // Losing the ability to re-login unattended is not worth failing a
@@ -50,7 +43,7 @@ class CredentialStore(context: Context) {
     fun password(): String? {
         val stored = prefs.getString(KEY_PASSWORD, null) ?: return null
         return try {
-            decrypt(stored)
+            DeviceCipher.decrypt(stored)
         } catch (e: Exception) {
             // The keystore key is gone — reinstall, restore to a new device, or
             // a lock-screen change on some vendors.  The ciphertext is dead
@@ -63,49 +56,8 @@ class CredentialStore(context: Context) {
 
     fun clear() = prefs.edit().clear().apply()
 
-    // -- keystore ----------------------------------------------------------
-
-    private fun secretKey(): SecretKey {
-        val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
-        (keyStore.getEntry(ALIAS, null) as? KeyStore.SecretKeyEntry)?.let { return it.secretKey }
-
-        return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE).apply {
-            init(
-                KeyGenParameterSpec.Builder(
-                    ALIAS,
-                    KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
-                )
-                    .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-                    .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-                    .setRandomizedEncryptionRequired(true)
-                    .build()
-            )
-        }.generateKey()
-    }
-
-    private fun encrypt(plaintext: String): String {
-        val cipher = Cipher.getInstance(TRANSFORMATION)
-        cipher.init(Cipher.ENCRYPT_MODE, secretKey())
-        val body = cipher.doFinal(plaintext.toByteArray(Charsets.UTF_8))
-        // The keystore picks the IV; it has to travel with the ciphertext.
-        return b64(cipher.iv) + ":" + b64(body)
-    }
-
-    private fun decrypt(stored: String): String {
-        val (ivPart, bodyPart) = stored.split(":", limit = 2)
-        val cipher = Cipher.getInstance(TRANSFORMATION)
-        cipher.init(Cipher.DECRYPT_MODE, secretKey(), GCMParameterSpec(128, unb64(ivPart)))
-        return String(cipher.doFinal(unb64(bodyPart)), Charsets.UTF_8)
-    }
-
-    private fun b64(data: ByteArray) = Base64.encodeToString(data, Base64.NO_WRAP)
-    private fun unb64(data: String) = Base64.decode(data, Base64.NO_WRAP)
-
     private companion object {
         const val TAG = "CredentialStore"
-        const val ANDROID_KEYSTORE = "AndroidKeyStore"
-        const val ALIAS = "wnt_credentials"
-        const val TRANSFORMATION = "AES/GCM/NoPadding"
         const val KEY_EMAIL = "email"
         const val KEY_PASSWORD = "password"
     }

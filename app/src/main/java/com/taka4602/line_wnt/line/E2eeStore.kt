@@ -1,8 +1,12 @@
 package com.taka4602.line_wnt.line
 
+import android.system.Os
+import android.system.OsConstants
 import android.util.Log
+import com.taka4602.line_wnt.storage.DeviceCipher
 import org.json.JSONObject
 import java.io.File
+import java.io.FileOutputStream
 
 data class E2eeKey(
     val keyId: Int,
@@ -32,14 +36,7 @@ data class E2eeKey(
     }
 }
 
-/**
- * On-disk home for E2EE key material, laid out the same as the Python client's
- * cache directories so a session can be moved between the two.
- *
- * Treat [keyDir] as a secret: it can decrypt your messages, and losing it costs
- * another PIN confirmation because LINE only ever hands the private half out
- * during a device registration.
- */
+/** Device-bound private keys and certificates alongside the public-key cache. */
 class E2eeStore(private val savePath: File) {
 
     private val keyDir get() = dir(".e2eeKeys")
@@ -56,22 +53,76 @@ class E2eeStore(private val savePath: File) {
         Log.w(TAG, "could not write ${f.name}: $e")
     }
 
+    // Values use a separate filename so a damaged envelope cannot become legacy plaintext.
+    private fun secretFile(dir: File, name: String): File {
+        require('/' !in name && name.isNotEmpty()) { "Invalid account storage name" }
+        return File(dir, name)
+    }
+
+    private fun sealed(file: File) = File(file.parentFile, file.name + ".sealed")
+    private fun purpose(file: File) = "wnt/" + file.parentFile!!.name + "/" + file.name
+
+    private fun writeSecret(file: File, value: String) = synchronized(FILE_LOCK) {
+        val envelope = DeviceCipher.encrypt(value, purpose(file))
+        val temp = File.createTempFile("write-", ".tmp", file.parentFile)
+        try {
+            FileOutputStream(temp).use { output ->
+                output.write(envelope.toByteArray(Charsets.UTF_8))
+                output.fd.sync()
+            }
+            Os.rename(temp.path, sealed(file).path)
+            // Make the new directory entry durable before deleting the only legacy copy.
+            val directory = Os.open(file.parent!!, OsConstants.O_RDONLY, 0)
+            try {
+                Os.fsync(directory)
+            } finally {
+                Os.close(directory)
+            }
+            eraseLegacy(file)
+        } finally {
+            temp.delete()
+        }
+    }
+
+    private fun eraseLegacy(file: File) {
+        check(!file.exists() || file.delete()) { "Could not remove legacy account data" }
+    }
+
+    private fun readSecret(file: File): String? = synchronized(FILE_LOCK) {
+        val encrypted = sealed(file)
+        when {
+            encrypted.exists() -> DeviceCipher.decrypt(encrypted.readText(), purpose(file)).also {
+                eraseLegacy(file)
+            }
+            file.exists() -> file.readText().also { writeSecret(file, it) }
+            else -> null
+        }
+    }
+
+    /** Include unused key IDs and old certificates when upgrading an installation. */
+    fun migrateLegacySecrets() = synchronized(FILE_LOCK) {
+        for ((directory, extension) in listOf(keyDir to "json", groupDir to "json", dir(".data") to "crt")) {
+            val files = checkNotNull(directory.listFiles()) { "Could not list stored account data" }
+            files.filter { it.isFile && it.extension == extension }.forEach { readSecret(it) }
+        }
+    }
+
     // -- our own identity key ---------------------------------------------
 
     /** Written under both the mid and the key id, matching the Python layout. */
-    fun saveSelfKey(key: E2eeKey, mid: String? = null) {
+    fun saveSelfKey(key: E2eeKey, mid: String? = null): Unit = synchronized(FILE_LOCK) {
         val data = key.toJson()
-        write(File(keyDir, "key_${key.keyId}.json"), data)
-        if (mid != null) write(File(keyDir, "$mid.json"), data)
+        writeSecret(secretFile(keyDir, "key_${key.keyId}.json"), data)
+        if (mid != null) writeSecret(secretFile(keyDir, "$mid.json"), data)
     }
 
     fun loadSelfKeyByMid(mid: String): E2eeKey? =
-        read(File(keyDir, "$mid.json"))?.let { runCatching { E2eeKey.fromJson(it) }.getOrNull() }
+        readSecret(secretFile(keyDir, "$mid.json"))?.let { runCatching { E2eeKey.fromJson(it) }.getOrNull() }
 
     fun loadSelfKeyById(keyId: Int): E2eeKey? =
-        read(File(keyDir, "key_$keyId.json"))?.let { runCatching { E2eeKey.fromJson(it) }.getOrNull() }
+        readSecret(secretFile(keyDir, "key_$keyId.json"))?.let { runCatching { E2eeKey.fromJson(it) }.getOrNull() }
 
-    fun backfillMid(mid: String, key: E2eeKey) = write(File(keyDir, "$mid.json"), key.toJson())
+    fun backfillMid(mid: String, key: E2eeKey) = writeSecret(secretFile(keyDir, "$mid.json"), key.toJson())
 
     // -- peer public keys --------------------------------------------------
 
@@ -92,29 +143,38 @@ class E2eeStore(private val savePath: File) {
     // -- group shared keys -------------------------------------------------
 
     fun loadGroupKey(groupMid: String): Pair<Int, ByteArray>? =
-        read(File(groupDir, "$groupMid.json"))?.let {
+        readSecret(secretFile(groupDir, "$groupMid.json"))?.let {
             runCatching {
                 val o = JSONObject(it)
                 o.getInt("keyId") to o.getString("privKey").unb64()
             }.getOrNull()
         }
 
-    fun saveGroupKey(groupMid: String, keyId: Int, privKey: ByteArray) = write(
-        File(groupDir, "$groupMid.json"),
+    fun saveGroupKey(groupMid: String, keyId: Int, privKey: ByteArray) = writeSecret(
+        secretFile(groupDir, "$groupMid.json"),
         JSONObject().put("keyId", keyId).put("privKey", privKey.b64()).toString()
     )
 
     // -- device certificate ------------------------------------------------
 
-    fun loadCert(email: String): String? = read(File(dir(".data"), "$email.crt"))
+    fun loadCert(email: String): String? = readSecret(secretFile(dir(".data"), "$email.crt"))
 
-    fun saveCert(email: String, cert: String) = write(File(dir(".data"), "$email.crt"), cert)
+    // A device certificate only skips PIN confirmation. A fresh login can replace it.
+    fun loginCertificate(email: String): String? = try {
+        loadCert(email)
+    } catch (e: Exception) {
+        Log.w(TAG, "Saved certificate unavailable; PIN confirmation required.")
+        null
+    }
 
-    fun clearAll() {
+    fun saveCert(email: String, cert: String) = writeSecret(secretFile(dir(".data"), "$email.crt"), cert)
+
+    fun clearAll() = synchronized(FILE_LOCK) {
         listOf(keyDir, pubDir, groupDir, dir(".data")).forEach { it.deleteRecursively() }
     }
 
     private companion object {
+        val FILE_LOCK = Any()
         const val TAG = "E2eeStore"
     }
 }

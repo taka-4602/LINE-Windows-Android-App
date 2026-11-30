@@ -1,13 +1,10 @@
 package com.taka4602.line_wnt.data
 
 import android.content.Context
+import com.taka4602.line_wnt.storage.DeviceCipher
+import org.json.JSONObject
 
-/**
- * Access token, refresh token and the login email, in app-private storage.
- *
- * The E2EE private keys live separately under `filesDir` in the layout the
- * Python client uses — see `E2eeStore`.
- */
+/** Session secrets and app preferences. */
 class SessionStore(context: Context) {
 
     private val prefs = context.getSharedPreferences("line_session", Context.MODE_PRIVATE)
@@ -15,13 +12,19 @@ class SessionStore(context: Context) {
     /** How often the poller does each of the things it does.  See [PollingSettings]. */
     val polling = PollingSettings(prefs)
 
-    var accessToken: String?
-        get() = prefs.getString(KEY_ACCESS, null)
-        set(v) = prefs.edit().putString(KEY_ACCESS, v).apply()
+    data class Tokens(val access: String?, val refresh: String?)
 
-    var refreshToken: String?
-        get() = prefs.getString(KEY_REFRESH, null)
-        set(v) = prefs.edit().putString(KEY_REFRESH, v).apply()
+    fun readTokens(): Tokens = synchronized(TOKEN_LOCK) {
+        val stored = prefs.getString(KEY_TOKENS, null)
+        if (stored != null) {
+            val data = JSONObject(DeviceCipher.decrypt(stored, KEY_TOKENS))
+            Tokens(data.opt("access") as? String, data.opt("refresh") as? String)
+        } else {
+            val legacy = Tokens(prefs.getString(KEY_ACCESS, null), prefs.getString(KEY_REFRESH, null))
+            if (legacy.access != null || legacy.refresh != null) writeTokens(legacy)
+            legacy
+        }
+    }
 
     var email: String?
         get() = prefs.getString(KEY_EMAIL, null)
@@ -72,14 +75,22 @@ class SessionStore(context: Context) {
             .putStringSet(KEY_LAST_SEEN, v.map { "${it.key}$SEP${it.value}" }.toSet())
             .apply()
 
-    fun saveTokens(access: String, refresh: String?) = prefs.edit()
-        .putString(KEY_ACCESS, access)
-        .putString(KEY_REFRESH, refresh)
-        .apply()
+    fun saveTokens(access: String, refresh: String?) = synchronized(TOKEN_LOCK) {
+        writeTokens(Tokens(access, refresh))
+    }
 
-    fun clear() = prefs.edit().clear().apply()
+    private fun writeTokens(tokens: Tokens) {
+        val json = JSONObject().put("access", tokens.access).put("refresh", tokens.refresh)
+        val encrypted = DeviceCipher.encrypt(json.toString(), KEY_TOKENS)
+        check(prefs.edit().putString(KEY_TOKENS, encrypted)
+            .remove(KEY_ACCESS).remove(KEY_REFRESH).commit()) { "Could not save session tokens" }
+    }
+
+    fun clear() = synchronized(TOKEN_LOCK) { prefs.edit().clear().apply() }
 
     private companion object {
+        val TOKEN_LOCK = Any()
+        const val KEY_TOKENS = "sealed_tokens_v1"
         const val KEY_ACCESS = "access_token"
         const val KEY_REFRESH = "refresh_token"
         const val KEY_EMAIL = "email"

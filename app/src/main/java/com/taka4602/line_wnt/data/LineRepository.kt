@@ -11,6 +11,7 @@ import com.taka4602.line_wnt.line.ChatType
 import com.taka4602.line_wnt.line.Contact
 import com.taka4602.line_wnt.line.ContentType
 import com.taka4602.line_wnt.line.Crypto
+import com.taka4602.line_wnt.line.E2eeStore
 import com.taka4602.line_wnt.line.LineClient
 import com.taka4602.line_wnt.line.LineServiceError
 import com.taka4602.line_wnt.line.LineTransportError
@@ -256,11 +257,19 @@ object LineRepository {
         session = SessionStore(appContext)
         credentials = CredentialStore(appContext)
 
-        val token = session.accessToken
-        if (token == null) {
-            _auth.value = AuthState.LoggedOut
-        } else {
-            scope.launch { restore(token, session.refreshToken) }
+        scope.launch {
+            val tokens = try {
+                E2eeStore(appContext.filesDir).migrateLegacySecrets()
+                session.readTokens()
+            } catch (e: Exception) {
+                _auth.value = AuthState.Failed("Could not unlock saved account data. Reopen the app to retry or sign in again.")
+                return@launch
+            }
+            if (tokens.access == null) {
+                _auth.value = AuthState.LoggedOut
+            } else {
+                restore(tokens.access, tokens.refresh)
+            }
         }
         scope.launch { watchOpenChat() }
     }
