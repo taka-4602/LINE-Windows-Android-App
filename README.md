@@ -68,3 +68,9 @@ LINE非公式クライアントのAndroidアプリ
 ## コンタクト  
 Discord サーバー / https://discord.gg/2vSnNuRmQ6  
 Discord ユーザー名 / .taka.  
+
+## 配布用 APK のビルド
+
+メンテナーは GitHub の `release` Environment に既存の署名鍵（Base64 の `KEYSTORE_BASE64`）、鍵の別名（`KEY_ALIAS`）、パスワード（`STORE_PASSWORD` と `KEY_PASSWORD`）を登録する。既存のインストールを更新するには同じ署名鍵を使う。
+
+`v` または `apk` で始まる新しいタグを push すると、そのコミットでテストとビルドを実行し、署名・検証した APK と SHA-256 を下書きリリースに添付する。公開前に署名証明書とタグを確認する。ダウンロードした APK のビルド元は `gh attestation verify LINE_WNT.apk --repo taka-4602/LINE-Windows-Android-App` で確認できる。
