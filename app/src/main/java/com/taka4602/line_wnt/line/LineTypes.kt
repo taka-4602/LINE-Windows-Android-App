@@ -87,6 +87,11 @@ data class LineLocation(
     }
 }
 
+enum class PredefinedReaction(val code: Int, val iconKey: String) {
+    NICE(2, "nice"), LOVE(3, "love"), FUN(4, "fun"),
+    AMAZING(5, "amazing"), SAD(6, "sad"), OMG(7, "omg")
+}
+
 data class Message(
     val id: String?,                      // field 4
     val sender: String?,                  // field 1
@@ -134,10 +139,7 @@ data class Message(
     ) {
         /** Drawable key for the official predefined reaction art (NICE..OMG). */
         val iconKey: String?
-            get() = when (type) {
-                2 -> "nice"; 3 -> "love"; 4 -> "fun"
-                5 -> "amazing"; 6 -> "sad"; 7 -> "omg"; else -> null
-            }
+            get() = PredefinedReaction.entries.firstOrNull { it.code == type }?.iconKey
 
         /** Paid reactions are sticon images on LINE's emoji CDN. */
         val paidIconUrl: String?
