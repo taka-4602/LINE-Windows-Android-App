@@ -18,6 +18,7 @@ import com.taka4602.line_wnt.line.Message
 import com.taka4602.line_wnt.line.MessageRelationType
 import com.taka4602.line_wnt.line.OpType
 import com.taka4602.line_wnt.line.Operation
+import com.taka4602.line_wnt.line.PredefinedReaction
 import com.taka4602.line_wnt.line.Profile
 import com.taka4602.line_wnt.line.StickerPack
 import com.taka4602.line_wnt.line.isSessionDead
@@ -817,7 +818,13 @@ object LineRepository {
 
     fun isBuddy(mid: String?): Boolean = mid != null && buddyMids.contains(mid)
 
-    fun nameOf(mid: String?): String = mid?.let { displayNames[it] ?: it } ?: ""
+    fun nameOf(mid: String?): String = mid?.let {
+        // We are not our own contact, so the map never learns our name —
+        // take it from the signed-in profile instead of leaking the raw mid.
+        if (it == client?.mid) {
+            (_auth.value as? AuthState.LoggedIn)?.profile?.displayName ?: it
+        } else displayNames[it] ?: it
+    } ?: ""
 
     /**
      * Fetch names for mids the caches do not know yet.  Called when a screen
@@ -1067,8 +1074,7 @@ object LineRepository {
     private suspend fun fetchMessages(c: LineClient, chatMid: String, count: Int) {
         val fetched = authed { withContext(Dispatchers.IO) { it.getRecentMessages(chatMid, count) } }
             ?: return
-        val merged = merge(_messages.value[chatMid].orEmpty(), fetched)
-        _messages.value = _messages.value + (chatMid to merged)
+        _messages.update { chats -> chats + (chatMid to mergeMessages(chats[chatMid].orEmpty(), fetched)) }
         clearUnread(chatMid)
     }
 
@@ -1126,49 +1132,6 @@ object LineRepository {
     /** When the safety net last ran — proof that background delivery is alive. */
     val lastCheck: StateFlow<Long> = _lastCheck.asStateFlow()
 
-    /**
-     * Combine what we already hold with a fresh fetch, oldest first.
-     *
-     * Merging rather than replacing matters twice over: a message that arrived
-     * by long-poll while the fetch was in flight would otherwise vanish, and a
-     * copy we decrypted locally (our own sealed sends, where we know the
-     * plaintext outright) must not lose to an undecryptable copy from the
-     * server.
-     */
-    private fun merge(existing: List<Message>, fetched: List<Message>): List<Message> {
-        val byKey = LinkedHashMap<String, Message>()
-        for (msg in existing + fetched) {
-            val key = msg.id ?: "${msg.createdTime}/${msg.sender}"
-            val previous = byKey[key]
-            var winner = when {
-                previous == null -> msg
-                previous.text.isNullOrEmpty() -> msg
-                msg.text.isNullOrEmpty() -> previous
-                else -> msg
-            }
-            // An unsend scrubs the server copy, not ours — when the stripped
-            // version loses to our decrypted one, carry the flag over so the
-            // message stays readable and merely marked.
-            if (winner !== msg && msg.contentMetadata["UNSENT"] == "true") {
-                winner = winner.copy(
-                    contentMetadata = winner.contentMetadata + ("UNSENT" to "true")
-                )
-            }
-            byKey[key] = winner
-        }
-        val merged = byKey.values.sortedBy { it.createdTime ?: 0L }
-
-        // Hand back the instances we already had when nothing actually moved.
-        // A re-fetch produces fresh Message objects, and the ByteArray in
-        // `chunks` compares by identity, so those would never be equal — the
-        // StateFlow would re-emit on every refresh and recompose the whole
-        // conversation several times a minute for no reason.
-        val unchanged = merged.size == existing.size && merged.indices.all { i ->
-            merged[i].id == existing[i].id && merged[i].text == existing[i].text &&
-                merged[i].contentMetadata["UNSENT"] == existing[i].contentMetadata["UNSENT"]
-        }
-        return if (unchanged) existing else merged
-    }
 
     fun send(chatMid: String, text: String, replyToId: String? = null) {
         if (client == null || text.isBlank()) return
@@ -1182,6 +1145,37 @@ object LineRepository {
                 if (sent != null) appendMessage(chatMid, sent)
             } catch (e: Exception) {
                 Log.w(TAG, "send failed", e)
+                _status.value = e.messageForUser()
+            }
+        }
+    }
+
+    /**
+     * Attach a predefined reaction to a message, or remove it.
+     *
+     * Choosing a type different from the one we already sent swaps the badge;
+     * choosing the same type is a toggle-off, which is a separate method on
+     * the wire ([LineClient.cancelReaction]) rather than a reaction type.
+     * The server keeps the truth either way, so after it accepts we refetch
+     * rather than guessing at the new badge locally.
+     */
+    fun react(chatMid: String, messageId: Long, reaction: PredefinedReaction) {
+        val c = client ?: return
+        val ours = _messages.value[chatMid]
+            ?.find { it.id?.toLongOrNull() == messageId }
+            ?.reactions?.find { it.fromMid == c.mid }
+        val remove = ours?.type == reaction.code
+        scope.launch {
+            try {
+                authed {
+                    withContext(Dispatchers.IO) {
+                        if (remove) it.cancelReaction(messageId)
+                        else it.reactToMessage(messageId, reaction)
+                    }
+                } ?: return@launch
+                client?.let { fetchMessages(it, chatMid, 50) }
+            } catch (e: Exception) {
+                Log.w(TAG, "react failed", e)
                 _status.value = e.messageForUser()
             }
         }

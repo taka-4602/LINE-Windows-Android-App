@@ -1155,6 +1155,21 @@ class LineClient(
         }
     }
 
+    fun reactToMessage(messageId: Long, reaction: PredefinedReaction) {
+        callTalk("react", reactionFields(messageId, reaction))
+    }
+
+    /**
+     * Undo is a separate method, not a reaction type — `react` answers
+     * "invalid reaction type" for it.  The request is just the message id.
+     */
+    fun cancelReaction(messageId: Long) {
+        callTalk("cancelReaction", fields {
+            require(messageId > 0) { "Invalid message ID" }
+            struct(1) { i64(2, messageId) }
+        })
+    }
+
     fun unsendMessage(messageId: String) {
         callTalk("unsendMessage", fields { str(2, messageId) })
     }
@@ -1668,5 +1683,14 @@ class LineClient(
         peerPubCache.clear()
         groupKeyCache.clear()
         store.clearAll()
+    }
+}
+
+internal fun reactionFields(messageId: Long, reaction: PredefinedReaction) = fields {
+    require(messageId > 0) { "Invalid message ID" }
+    struct(1) {
+        i32(1, 0)
+        i64(2, messageId)
+        struct(3) { i32(1, reaction.code) }
     }
 }

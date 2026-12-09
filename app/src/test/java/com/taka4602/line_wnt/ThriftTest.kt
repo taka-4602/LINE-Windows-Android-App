@@ -1,10 +1,12 @@
 package com.taka4602.line_wnt
 
+import com.taka4602.line_wnt.line.PredefinedReaction
 import com.taka4602.line_wnt.line.TType
 import com.taka4602.line_wnt.line.TVal
 import com.taka4602.line_wnt.line.fields
 import com.taka4602.line_wnt.line.packBinary
 import com.taka4602.line_wnt.line.packCompact
+import com.taka4602.line_wnt.line.reactionFields
 import com.taka4602.line_wnt.line.tGet
 import com.taka4602.line_wnt.line.tInt
 import com.taka4602.line_wnt.line.tStr
@@ -21,6 +23,12 @@ import org.junit.Test
 class ThriftTest {
 
     private fun ByteArray.hex() = joinToString("") { "%02x".format(it) }
+
+    @Test
+    fun `react encodes a 64-bit message id and nested predefined type`() {
+        val fields = reactionFields(4_294_967_296L, PredefinedReaction.AMAZING)
+        assertEquals("8221000572656163741c15001680808080201c150a000000", packCompact("react", fields).hex())
+    }
 
     @Test
     fun `getProfile takes no parameters`() {

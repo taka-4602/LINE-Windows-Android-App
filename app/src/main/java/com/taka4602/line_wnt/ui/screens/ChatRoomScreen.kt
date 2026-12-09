@@ -83,6 +83,7 @@ import com.taka4602.line_wnt.data.LineRepository.MediaState
 import com.taka4602.line_wnt.line.ContentType
 import com.taka4602.line_wnt.line.Message
 import com.taka4602.line_wnt.line.MessageRelationType
+import com.taka4602.line_wnt.line.PredefinedReaction
 import com.taka4602.line_wnt.line.StickerPack
 import com.taka4602.line_wnt.ui.components.Avatar
 import com.taka4602.line_wnt.ui.components.MediaBubble
@@ -119,6 +120,7 @@ fun ChatRoomScreen(
     onSendSticker: (StickerPack, Int) -> Unit,
     onLoadStickerPacks: suspend () -> List<StickerPack>,
     onUnsend: (Message) -> Unit,
+    onReact: (Long, PredefinedReaction) -> Unit,
     onMarkRead: () -> Unit,
     onOpenProfile: (String) -> Unit,
     onSendImage: (Uri) -> Unit,
@@ -308,6 +310,7 @@ fun ChatRoomScreen(
                     onShare = { shareText(context, it) },
                     onReply = { replyingTo = it },
                     onUnsend = onUnsend,
+                    onReact = onReact,
                     originalOf = { id -> byId[id] },
                     nameOf = nameOf,
                 )
@@ -437,6 +440,7 @@ private fun MessageBubble(
     onShare: (String) -> Unit,
     onReply: (Message) -> Unit,
     onUnsend: (Message) -> Unit,
+    onReact: (Long, PredefinedReaction) -> Unit,
     originalOf: (String) -> Message?,
     nameOf: (String?) -> String,
 ) {
@@ -568,6 +572,26 @@ private fun MessageBubble(
                         expanded = menuOpen,
                         onDismissRequest = { menuOpen = false },
                     ) {
+                        val reactionId = message.id?.toLongOrNull()
+                        if (!unsent && reactionId != null && reactionId > 0) {
+                            PredefinedReaction.entries.chunked(3).forEach { row ->
+                                Row {
+                                    row.forEach { reaction ->
+                                        IconButton(onClick = {
+                                            menuOpen = false
+                                            onReact(reactionId, reaction)
+                                        }) {
+                                            Image(
+                                                painter = painterResource(reactionDrawable(reaction.iconKey)),
+                                                contentDescription = "React: ${reaction.iconKey}",
+                                                modifier = Modifier.size(28.dp),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            HorizontalDivider()
+                        }
                         DropdownMenuItem(
                             text = { Text("Reply") },
                             onClick = { menuOpen = false; onReply(message) },

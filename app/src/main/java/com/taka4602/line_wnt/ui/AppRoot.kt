@@ -387,6 +387,7 @@ private fun SignedIn(
                 onSendSticker = { pack, stickerId -> LineRepository.sendSticker(mid, pack, stickerId) },
                 onLoadStickerPacks = LineRepository::getStickerPacks,
                 onUnsend = { it.id?.let { id -> LineRepository.unsend(mid, id) } },
+                onReact = { id, reaction -> LineRepository.react(mid, id, reaction) },
                 onMarkRead = { LineRepository.sendReadReceipt(mid) },
                 onOpenProfile = { openProfile = it },
                 onSendImage = { LineRepository.sendMedia(mid, it) },
