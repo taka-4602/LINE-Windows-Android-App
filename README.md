@@ -66,6 +66,10 @@ LINE非公式クライアントのAndroidアプリ
 もう人間はプロジェクトの概要だけ決めたらコーディングしなくてよくなったし、ニートと言っても過言ではない  
 今回手伝ってくれたのはDevin SWE-2です (前回はClaude Sonnet4.6)  
 今回も1部 [CHRLINE](https://github.com/DeachSword/CHRLINE) を参考にさせていただきました、ここに感謝申し上げます
+## ライセンス
+
+このリポジトリには現在、ライセンスの指定がありません。コードの再利用や改変版 APK の再配布については、下記の連絡先から作者に確認してください。
+
 ## コンタクト  
 Discord サーバー / https://discord.gg/2vSnNuRmQ6  
 Discord ユーザー名 / .taka.  
