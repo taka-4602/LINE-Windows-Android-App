@@ -21,20 +21,6 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
-    flavorDimensions += "mode"
-    productFlavors {
-        create("real") {
-            buildConfigField("boolean", "MOCK", "false")
-        }
-        // Screenshot build: same UI, canned data, no network. Installs side by
-        // side with the real app under its own package name.
-        create("demo") {
-            applicationId = "com.mock.line_wnt"
-            buildConfigField("boolean", "MOCK", "true")
-            resValue("string", "app_name", "line_wnt (demo)")
-        }
-    }
-
     buildTypes {
         release {
             optimization {
@@ -48,8 +34,6 @@ android {
     }
     buildFeatures {
         compose = true
-        buildConfig = true
-        resValues = true
     }
 }
 

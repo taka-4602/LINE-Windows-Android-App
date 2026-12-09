@@ -38,25 +38,19 @@ class MainActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
         )
 
-        if (BuildConfig.MOCK) {
-            // Demo flavor: canned data only, so no session restore and no
-            // poller — there is nothing on the wire to poll.
-            LineRepository.initMock(this)
-        } else {
-            LineRepository.init(this)
-            // The poller only makes sense once there is a session, and it has
-            // to outlive this Activity — hence a service rather than a coroutine.
-            lifecycleScope.launch {
-                LineRepository.auth.collectLatest { state ->
-                    when (state) {
-                        is LineRepository.AuthState.LoggedIn -> PollingService.start(this@MainActivity)
-                        // Failed means recovery gave up and the user has to sign in
-                        // again; leaving the service running would just spin.
-                        is LineRepository.AuthState.LoggedOut,
-                        is LineRepository.AuthState.Failed,
-                        -> PollingService.stop(this@MainActivity)
-                        else -> Unit
-                    }
+        LineRepository.init(this)
+        // The poller only makes sense once there is a session, and it has
+        // to outlive this Activity — hence a service rather than a coroutine.
+        lifecycleScope.launch {
+            LineRepository.auth.collectLatest { state ->
+                when (state) {
+                    is LineRepository.AuthState.LoggedIn -> PollingService.start(this@MainActivity)
+                    // Failed means recovery gave up and the user has to sign in
+                    // again; leaving the service running would just spin.
+                    is LineRepository.AuthState.LoggedOut,
+                    is LineRepository.AuthState.Failed,
+                    -> PollingService.stop(this@MainActivity)
+                    else -> Unit
                 }
             }
         }
@@ -71,6 +65,16 @@ class MainActivity : ComponentActivity() {
                 )
             }
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        PollingService.uiVisible = true
+    }
+
+    override fun onStop() {
+        PollingService.uiVisible = false
+        super.onStop()
     }
 
     override fun onNewIntent(intent: Intent) {

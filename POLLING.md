@@ -130,6 +130,14 @@ per tick so edits apply without a service restart:
 | Safety-net check | 25s | 10–600s | **off** | revision compare while idle |
 | Safety-net quiet | 60s | 10s–60min | never skip | skip window after a delivered op |
 | On-screen refresh | 3s | 1–120s | **off** | extra freshness for the open chat |
+| Background slowdown | 30s | 10–600s | **off** | floor under the request-firing loops while the screen is off or the app is unseen |
+
+Background slowdown is a floor, not a cadence: while `uiVisible` is false
+(MainActivity stopped) or `PowerManager.isInteractive` is false, the three
+loops in `backgroundPaced` (short-poll, fallback check, safety-net) cannot
+tick faster than it. Waits — FallbackSession, SafetyNetQuiet, LongPollFloor —
+are untouched: stretching a wait buys nothing. Setting it to 0 restores the
+old behaviour exactly.
 
 The three `deliveryPaths` (floor, fallback, safety-net) all at 0 → the
 service stops entirely; nothing arrives until one is re-enabled.

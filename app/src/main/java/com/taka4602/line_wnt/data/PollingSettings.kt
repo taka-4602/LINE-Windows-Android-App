@@ -123,6 +123,27 @@ enum class PollingInterval(
         zeroLabel = "Off",
         zeroDescription = "No extra refresh. The chat on screen updates no faster " +
             "than the poll delivers.",
+    ),
+
+    /**
+     * Not a cadence of its own — a floor stretched under the three loops that
+     * actually fire requests (ShortPoll, FallbackCheck, SafetyNetCheck) while
+     * the app is off-screen or the display is off.  Waits and thresholds
+     * (FallbackSession, SafetyNetQuiet, LongPollFloor) are left alone:
+     * stretching a wait buys nothing.
+     */
+    BackgroundFloor(
+        key = "poll_bg_floor",
+        label = "Background slowdown",
+        description = "While the app is backgrounded or the screen is off, the " +
+            "message-fetching loops run no faster than this. Notifications may " +
+            "arrive that much later; the trade is battery and a quieter account.",
+        defaultSeconds = 30,
+        minSeconds = 10,
+        maxSeconds = 600,
+        zeroLabel = "Off",
+        zeroDescription = "No slowdown — the loops keep their normal pace even in " +
+            "the background.",
     );
 
     /** Zero is always legal and always means [zeroLabel]; everything else is bounded. */
@@ -135,8 +156,16 @@ enum class PollingInterval(
          * than left sitting in the notification shade doing nothing.
          */
         val deliveryPaths = listOf(LongPollFloor, FallbackCheck, SafetyNetCheck)
+
+        /** The loops [BackgroundFloor] may stretch — the ones that fire requests. */
+        val backgroundPaced = listOf(ShortPoll, FallbackCheck, SafetyNetCheck)
     }
 }
+
+/** Stretches [baseMs] up to [floorMs] while backgrounded; an off floor or a
+ *  switched-off loop is left exactly as configured. */
+internal fun backgroundPaced(baseMs: Long, floorMs: Long, backgrounded: Boolean): Long =
+    if (backgrounded && baseMs > 0L && floorMs > 0L) maxOf(baseMs, floorMs) else baseMs
 
 /**
  * The stored overrides, on the same SharedPreferences file as the rest of

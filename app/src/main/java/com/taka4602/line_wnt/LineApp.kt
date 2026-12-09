@@ -9,12 +9,7 @@ class LineApp : Application() {
         super.onCreate()
         Notifier.createChannels(this)
         // The service can be revived by the system without the Activity, so the
-        // repository has to be usable before any UI exists. The demo flavor has
-        // no session to restore — it seeds its canned data here instead.
-        if (BuildConfig.MOCK) {
-            LineRepository.initMock(this)
-        } else {
-            LineRepository.init(this)
-        }
+        // repository has to be usable before any UI exists.
+        LineRepository.init(this)
     }
 }

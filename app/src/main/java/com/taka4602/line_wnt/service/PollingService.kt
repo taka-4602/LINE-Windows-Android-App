@@ -6,11 +6,13 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import android.util.Log
 import androidx.annotation.RequiresApi
 import androidx.core.app.ServiceCompat
 import com.taka4602.line_wnt.data.LineRepository
 import com.taka4602.line_wnt.data.PollingInterval
+import com.taka4602.line_wnt.data.backgroundPaced
 import com.taka4602.line_wnt.line.ChatSummary
 import com.taka4602.line_wnt.line.LineClient
 import com.taka4602.line_wnt.line.LineServiceError
@@ -40,6 +42,7 @@ import kotlinx.coroutines.withContext
  */
 class PollingService : Service() {
 
+    private val powerManager by lazy { getSystemService(PowerManager::class.java) }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var pollJob: Job? = null
     private lateinit var notifier: Notifier
@@ -90,7 +93,7 @@ class PollingService : Service() {
      */
     private suspend fun syncLoop() {
         while (scope.isActive) {
-            val pace = interval(PollingInterval.SafetyNetCheck)
+            val pace = pacedInterval(PollingInterval.SafetyNetCheck)
             if (pace == 0L) {
                 // Switched off.  Idle rather than return, so turning it back on
                 // does not need the service restarting.
@@ -231,9 +234,10 @@ class PollingService : Service() {
                 instantEmpties = 0
             }
 
-            val pace = interval(
-                if (shortPolling) PollingInterval.ShortPoll else PollingInterval.LongPollFloor
-            )
+            // LongPollFloor is deliberately not paced: a true long-poll blocks
+            // server-side, so the gap between requests is not what burns.
+            val pace = if (shortPolling) pacedInterval(PollingInterval.ShortPoll)
+                       else interval(PollingInterval.LongPollFloor)
             val remaining = pace - elapsed
             if (remaining > 0) delay(remaining)
         }
@@ -281,6 +285,19 @@ class PollingService : Service() {
         return now
     }
 
+    /**
+     * The configured cadence with [PollingInterval.BackgroundFloor] stretched
+     * under it while the app is not being watched.  Only the loops in
+     * [PollingInterval.backgroundPaced] take the floor; everything else reads
+     * the configured value straight.
+     */
+    private fun pacedInterval(which: PollingInterval): Long {
+        val base = interval(which)
+        if (which !in PollingInterval.backgroundPaced) return base
+        val backgrounded = !(uiVisible && powerManager.isInteractive)
+        return backgroundPaced(base, interval(PollingInterval.BackgroundFloor), backgrounded)
+    }
+
     /** The route only resolves on the first poll, so this is published late. */
     private fun publishLive(client: LineClient, shortPolling: Boolean) {
         LineRepository.setConnection(
@@ -306,7 +323,7 @@ class PollingService : Service() {
             return
         }
 
-        startInForeground("Checking every ${interval(PollingInterval.FallbackCheck) / 1000}s")
+        startInForeground("Checking every ${pacedInterval(PollingInterval.FallbackCheck) / 1000}s")
 
         // At least one check before handing back, so a zero-length session means
         // "check once, then re-probe" rather than "do nothing, then re-probe".
@@ -333,7 +350,7 @@ class PollingService : Service() {
                     )
                 )
             }
-            val pace = interval(PollingInterval.FallbackCheck)
+            val pace = pacedInterval(PollingInterval.FallbackCheck)
             if (pace == 0L) return // switched off mid-session
             delay(pace)
         } while (scope.isActive && System.currentTimeMillis() < until)
@@ -438,6 +455,14 @@ class PollingService : Service() {
          */
         private fun interval(which: PollingInterval): Long =
             LineRepository.sessionStore.polling.millis(which)
+
+        /**
+         * Set from MainActivity's start/stop — combined with the screen state
+         * this is what [PollingInterval.BackgroundFloor] judges "backgrounded"
+         * by.  Starts false, which is the safe side: a service that outlived
+         * its Activity slows down rather than presuming it is still watched.
+         */
+        @Volatile internal var uiVisible = false
 
         fun start(context: Context) {
             if (!LineRepository.sessionStore.polling.deliveryEnabled) {

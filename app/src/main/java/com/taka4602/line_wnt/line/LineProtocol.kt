@@ -5,7 +5,6 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
-import java.util.Base64
 import java.util.concurrent.TimeUnit
 
 /**
@@ -92,8 +91,7 @@ class LineProtocol(
         val nonce = r[4] as String
         // x25519 keypair -> "?secret=<b64 pub>&e2eeVersion=1"
         val (priv, pub) = Crypto.x25519KeyPair()
-        val enc = java.net.URLEncoder.encode(
-            Base64.getEncoder().encodeToString(pub), "UTF-8")
+        val enc = java.net.URLEncoder.encode(pub.b64(), "UTF-8")
         return QrLoginStart(sqr, "$url?secret=$enc&e2eeVersion=1", nonce, priv)
     }
 
@@ -150,11 +148,11 @@ class LineProtocol(
     /** encryptedKeyChain -> self E2EE keypair (AES-CBC, shared w/ sqr secret). */
     private fun decodeKeyChain(meta: Map<String, String>, sqrPriv: ByteArray) {
         val shared = Crypto.x25519Shared(sqrPriv,
-            Base64.getDecoder().decode(meta["publicKey"]))
+            meta["publicKey"]!!.unb64())
         val key = Crypto.sha256(shared, "Key".toByteArray())
         val iv = Crypto.xorHalf(Crypto.sha256(shared, "IV".toByteArray()))
         val kc = Crypto.aesCbcDecryptNoPad(key, iv,
-            Base64.getDecoder().decode(meta["encryptedKeyChain"]))
+            meta["encryptedKeyChain"]!!.unb64())
         val unpadded = Crypto.pkcs7Unpad(kc)
         // payload: TCompact list<list<struct{1:ver,2:keyId,4:pub,5:priv,6:time}>>
         val k = CompactListReader(unpadded).readKeyChainEntry()

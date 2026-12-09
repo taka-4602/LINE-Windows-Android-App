@@ -116,12 +116,6 @@ object LineRepository {
     var client: LineClient? = null
         private set
 
-    /** The demo flavor's canned identity — null in every other build. */
-    private var mockSelfMid: String? = null
-
-    /** Our own mid, from the live client or the mock seed in the demo build. */
-    private fun currentMid(): String? = client?.mid ?: mockSelfMid
-
     private val _auth = MutableStateFlow<AuthState>(AuthState.Starting)
     val auth: StateFlow<AuthState> = _auth.asStateFlow()
 
@@ -265,221 +259,6 @@ object LineRepository {
         scope.launch { watchOpenChat() }
     }
 
-    // -- demo flavor --------------------------------------------------------
-
-    /**
-     * Entry point for the `demo` build (com.mock.line_wnt): no network, no
-     * session — just installs the canned world below so every screen is
-     * browseable for screenshots. [client] stays null, which conveniently
-     * no-ops every send/fetch path that would otherwise need a server.
-     */
-    fun initMock(context: Context) {
-        if (::appContext.isInitialized) return
-        appContext = context.applicationContext
-        session = SessionStore(appContext)
-        credentials = CredentialStore(appContext)
-        seedMockData()
-    }
-
-    private fun seedMockData() {
-        val now = System.currentTimeMillis()
-        fun ago(min: Long) = now - min * 60_000L
-        var serial = 0
-        fun nid() = "5000000000000000" + (100 + serial++)
-
-        fun msg(
-            sender: String, to: String, toType: Int, min: Long, text: String? = null,
-            contentType: Int = ContentType.TEXT,
-            metadata: Map<String, String> = emptyMap(),
-            relatedId: String? = null, relType: Int? = null,
-            reactions: List<Message.Reaction> = emptyList(),
-            id: String = nid(),
-        ) = Message(
-            id = id, sender = sender, to = to, toType = toType,
-            createdTime = ago(min), text = text, contentType = contentType,
-            contentMetadata = metadata, hasContent = false, location = null,
-            relatedMessageId = relatedId, relationType = relType,
-            chunks = null, reactions = reactions, sticons = emptyList(),
-        )
-
-        val me = SELF_MID
-        fun myMsg(to: String, toType: Int, min: Long, text: String? = null,
-                  metadata: Map<String, String> = emptyMap(), relatedId: String? = null,
-                  relType: Int? = null, id: String = nid()) =
-            msg(me, to, toType, min, text, ContentType.TEXT, metadata, relatedId, relType, id = id)
-
-        // -- そら (1:1): unsent, sticker, reaction and reply in one thread ------
-        val s1 = msg(SORA, me, ChatType.PEER, 95, "明日暇？映画見に行かない？")
-        val s2 = myMsg(SORA, ChatType.PEER, 90, "暇だよ！何見る？")
-        val s3 = msg(SORA, me, ChatType.PEER, 88, "前から言ってたアレ！前売り2枚買っとくね")
-        val s4 = msg(SORA, me, ChatType.PEER, 87, contentType = ContentType.STICKER,
-            metadata = mapOf("STKID" to "52002734", "STKPKGID" to "11537"))
-        val s5 = myMsg(SORA, ChatType.PEER, 60, "ああアレね！19時の回でいい？")
-            .copy(reactions = listOf(Message.Reaction(SORA, ago(58), 2, null, null)))
-        val s6 = myMsg(SORA, ChatType.PEER, 55, "そのあとご飯も行こ",
-            metadata = mapOf("UNSENT" to "true"))
-        val s7 = myMsg(SORA, ChatType.PEER, 50, "前売り助かる、お金は当日渡すね",
-            relatedId = s3.id, relType = MessageRelationType.REPLY)
-        val s8 = msg(SORA, me, ChatType.PEER, 45, "おk！楽しみ〜")
-        val s9 = msg(SORA, me, ChatType.PEER, 8, "あ、そういえばさっきの件だけど")
-        val s10 = msg(SORA, me, ChatType.PEER, 7, "ちょっと相談あるんだけど今電話できる？")
-        val soraMsgs = listOf(s1, s2, s3, s4, s5, s6, s7, s8, s9, s10)
-
-        // -- ゲーム仲間 (group): mixed senders, per-message read counts --------
-        val g1 = msg(KAKERU, GAME_GRP, ChatType.GROUP, 300, "今夜rankやる人？")
-        val g2 = msg(YUTO, GAME_GRP, ChatType.GROUP, 295, "やるやる〜")
-        val g3 = myMsg(GAME_GRP, ChatType.GROUP, 290, "俺も行く、22時からで")
-        val g4 = msg(NANA, GAME_GRP, ChatType.GROUP, 280, "いいね！自分も入ります")
-        val g5 = msg(SORA, GAME_GRP, ChatType.GROUP, 275, "22時了解！")
-            .copy(reactions = listOf(Message.Reaction(KAKERU, ago(270), 4, null, null)))
-        val g6 = myMsg(GAME_GRP, ChatType.GROUP, 272, "じゃあボイチャ集合ね")
-        val g7 = msg(KAKERU, GAME_GRP, ChatType.GROUP, 200,
-            contentType = ContentType.STICKER,
-            metadata = mapOf("STKID" to "52002740", "STKPKGID" to "11537"))
-        val g8 = msg(NANA, GAME_GRP, ChatType.GROUP, 30, "あとで配信するかもw")
-        val gameMsgs = listOf(g1, g2, g3, g4, g5, g6, g7, g8)
-
-        // -- かける -------------------------------------------------------------
-        val k1 = myMsg(KAKERU, ChatType.PEER, 200, "週末の集まり出る？")
-        val k2 = msg(KAKERU, me, ChatType.PEER, 25, "おk、後で詳細送る")
-        val kakeruMsgs = listOf(k1, k2)
-
-        // -- 週末サッカー (group) ----------------------------------------------
-        val c1 = msg(KENTA, SOCC_GRP, ChatType.GROUP, 400, "今週の場所どこ？")
-        val c2 = msg(AKIRA, SOCC_GRP, ChatType.GROUP, 390, "いつもの河川敷で")
-        val c3 = myMsg(SOCC_GRP, ChatType.GROUP, 385, "車出せるよ")
-        val c4 = msg(RINA, SOCC_GRP, ChatType.GROUP, 35, "日曜10時集合で！")
-        val soccMsgs = listOf(c1, c2, c3, c4)
-
-        // -- the rest just need enough history for the room not to look empty --
-        val mioMsgs = listOf(
-            myMsg(MIO, ChatType.PEER, 700, "例の資料ありがと！助かった"),
-            msg(MIO, me, ChatType.PEER, 650, "全然！また声かけて"),
-        )
-        val yutoMsgs = listOf(
-            myMsg(YUTO, ChatType.PEER, 2800, "昨日は楽しかった！また行こ"),
-            msg(YUTO, me, ChatType.PEER, 2400, "すまん寝てたw また誘って"),
-        )
-        val storeMsgs = listOf(
-            msg(STORE, me, ChatType.PEER, 1500, "【お知らせ】新着アイテムのご案内"),
-            msg(STORE, me, ChatType.PEER, 1400, contentType = ContentType.STICKER,
-                metadata = mapOf("STKID" to "14", "STKPKGID" to "1")),
-        )
-
-        _messages.value = mapOf(
-            SORA to soraMsgs, GAME_GRP to gameMsgs, KAKERU to kakeruMsgs,
-            SOCC_GRP to soccMsgs, MIO to mioMsgs, YUTO to yutoMsgs, STORE to storeMsgs,
-        )
-
-        _readReceipts.value = mapOf(
-            SORA to mapOf(SORA to s7.id!!),
-            GAME_GRP to mapOf(
-                KAKERU to g7.id!!, YUTO to g6.id!!, SORA to g5.id!!, NANA to g4.id!!,
-            ),
-            SOCC_GRP to mapOf(
-                KENTA to c3.id!!, AKIRA to c4.id!!, RINA to c4.id!!,
-                MIO to c4.id!!, KAKERU to c2.id!!,
-            ),
-        )
-
-        fun person(mid: String, name: String, status: String? = null) =
-            Contact(mid, name, status, null, null, null, 0, 1, 1, ago(99_999), false)
-
-        _contacts.value = listOf(
-            person(SORA, "そら", "眠い"),
-            person(KAKERU, "かける", "配信やってます"),
-            person(MIO, "みお"),
-            person(YUTO, "ゆうと", "社畜"),
-            person(RINA, "りな"),
-            person(AKIRA, "あきら"),
-            person(KENTA, "けんた"),
-            person(NANA, "なな"),
-            person(TANAKA, "田中先生"),
-            person(MARK, "まーくん", "海外出張中"),
-            Contact(LINE, "LINE", null, null, null, null, 0, 1, 1, ago(99_999), true),
-            Contact(STORE, "LINE STORE", "新アイテム入荷", null, null, null, 0, 1, 1, ago(99_999), true),
-        )
-
-        _groups.value = listOf(
-            Chat(GAME_GRP, ChatType.GROUP, "ゲーム仲間", ago(99_999), false, null,
-                me, listOf(me, SORA, KAKERU, YUTO, NANA), emptyList()),
-            Chat(SOCC_GRP, ChatType.GROUP, "週末サッカー", ago(99_999), false, null,
-                KENTA, listOf(me, KENTA, AKIRA, RINA, MIO, KAKERU), listOf(TANAKA)),
-        )
-
-        fun summary(chatMid: String, type: Int, name: String, last: Message,
-                    sender: String?, unread: Int) =
-            ChatSummary(chatMid, type, name, null, last, sender, unread)
-
-        _chats.value = listOf(
-            summary(SORA, ChatType.PEER, "そら", s10, "そら", 2),
-            summary(KAKERU, ChatType.PEER, "かける", k2, "かける", 1),
-            summary(GAME_GRP, ChatType.GROUP, "ゲーム仲間", g8, "なな", 1),
-            summary(SOCC_GRP, ChatType.GROUP, "週末サッカー", c4, "りな", 0),
-            summary(MIO, ChatType.PEER, "みお", mioMsgs[1], "みお", 0),
-            summary(STORE, ChatType.PEER, "LINE STORE", storeMsgs[1], "LINE STORE", 0),
-            summary(YUTO, ChatType.PEER, "ゆうと", yutoMsgs[1], "ゆうと", 0),
-        )
-        for (row in _chats.value) if (row.unreadCount > 0) unread[row.chatMid] = row.unreadCount
-
-        val names = mapOf(
-            me to "たか", SORA to "そら", KAKERU to "かける", MIO to "みお",
-            YUTO to "ゆうと", RINA to "りな", AKIRA to "あきら", KENTA to "けんた",
-            NANA to "なな", TANAKA to "田中先生", MARK to "まーくん",
-            LINE to "LINE", STORE to "LINE STORE",
-            GAME_GRP to "ゲーム仲間", SOCC_GRP to "週末サッカー",
-        )
-        displayNames.putAll(names)
-        publishNames()
-
-        fun profileOf(mid: String, group: Boolean) = ProfileInfo(
-            mid = mid, name = names[mid] ?: mid, statusMessage = null,
-            picturePath = null, isGroup = group, isSelf = mid == me,
-            nickname = null, realName = names[mid],
-        )
-        _profiles.value = names.keys.associateWith { profileOf(it, it.startsWith("c")) } +
-            (SORA to profileOf(SORA, false).copy(statusMessage = "眠い")) +
-            (KAKERU to profileOf(KAKERU, false).copy(statusMessage = "配信やってます")) +
-            (me to ProfileInfo(
-                mid = me, name = "たか", statusMessage = "非公式クライアント開発中",
-                picturePath = null, isGroup = false, isSelf = true,
-                nickname = null, realName = "たか",
-                details = listOf("誕生日" to "1月1日", "LINE ID" to "taka_demo"),
-                userTicket = "https://line.me/ti/p/~taka_demo",
-            ))
-
-        // Real sticker ids so the picker renders live images off the CDN.
-        stickerPacks = listOf(
-            StickerPack("11537", "Brown & Cony's Big Love Stickers", 1,
-                (52002734..52002773).toList()),
-            StickerPack("1", "Brown & Cony", 1, (13..48).toList()),
-        )
-
-        mockSelfMid = me
-        _connection.value = Connection.Live("/SYNC4 sync", shortPolling = true)
-        _auth.value = AuthState.LoggedIn(Profile(
-            mid = me, displayName = "たか", statusMessage = "非公式クライアント開発中",
-            pictureStatus = null, picturePath = null, userid = "taka_demo",
-            phone = null, email = null, regionCode = "JP", phoneticName = "タカ",
-            profileId = null, createdTimeMillis = ago(99_999),
-        ))
-    }
-
-    private val SELF_MID = "u0mockself0000000000000000000000"
-    private val SORA = "u0mocksora0000000000000000000000"
-    private val KAKERU = "u0mockkakeru00000000000000000000"
-    private val MIO = "u0mockmio000000000000000000000000"
-    private val YUTO = "u0mockyuto00000000000000000000000"
-    private val RINA = "u0mockrina00000000000000000000000"
-    private val AKIRA = "u0mockakira0000000000000000000000"
-    private val KENTA = "u0mockkenta0000000000000000000000"
-    private val NANA = "u0mocknana00000000000000000000000"
-    private val TANAKA = "u0mocktanaka00000000000000000000"
-    private val MARK = "u0mockmark00000000000000000000000"
-    private val LINE = "u0mockline00000000000000000000000"
-    private val STORE = "u0mockstore0000000000000000000000"
-    private val GAME_GRP = "c0mockgame0000000000000000000000"
-    private val SOCC_GRP = "c0mocksoccer00000000000000000000"
 
     /**
      * Keep the conversation on screen fresher than the global poll manages.
@@ -1074,7 +853,7 @@ object LineRepository {
             statusMessage = known?.statusMessage,
             picturePath = known?.picturePath ?: pictures[mid],
             isGroup = group,
-            isSelf = mid == currentMid(),
+            isSelf = mid == client?.mid,
             nickname = known?.displayNameOverride,
             realName = known?.displayName,
         )
@@ -1214,7 +993,7 @@ object LineRepository {
         statusMessage = null,
         picturePath = pictures[mid],
         isGroup = isGroupMid(mid),
-        isSelf = mid == currentMid(),
+        isSelf = mid == client?.mid,
         nickname = null,
         realName = null,
     )
@@ -1230,7 +1009,7 @@ object LineRepository {
      * when the roster has not been fetched yet (the list is empty then anyway).
      */
     fun participantsOf(chatMid: String): List<String> {
-        val self = currentMid()
+        val self = client?.mid
         val roster = _groups.value.find { it.chatMid == chatMid }?.members
         if (!roster.isNullOrEmpty()) return roster.filter { it != self }
         return _messages.value[chatMid].orEmpty()
@@ -1797,7 +1576,7 @@ object LineRepository {
     }
 
     private fun bumpSummary(chatMid: String, msg: Message) {
-        val selfMid = currentMid() ?: ""
+        val selfMid = client?.mid ?: ""
         val current = _chats.value
         val existing = current.find { it.chatMid == chatMid }
         val updated = (existing ?: ChatSummary(
@@ -1918,7 +1697,7 @@ object LineRepository {
      * source it came from or which order they arrive in.
      */
     private fun mergeReadMarks(chatMid: String, marks: Map<String, String>) {
-        val self = currentMid()
+        val self = client?.mid
         // Our own reading is not a read label on our own messages.
         val incoming = marks.filterKeys { it != self }
         if (incoming.isEmpty()) return
