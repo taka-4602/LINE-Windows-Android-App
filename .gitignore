@@ -1,0 +1,16 @@
+# Android
+local.properties
+*.iml
+.idea/
+.gradle/
+build/
+app/build/
+core/build/
+.cxx/
+*.keystore
+*.jks
+captures/
+
+# OS
+.DS_Store
+Thumbs.db

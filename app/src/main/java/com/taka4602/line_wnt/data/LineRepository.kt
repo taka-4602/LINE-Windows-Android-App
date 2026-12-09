@@ -530,10 +530,15 @@ object LineRepository {
             client = c
             if (recoverSession()) {
                 refreshChats()
-            } else if (!credentials.hasCredentials) {
+            } else if (sessionConfirmedDead) {
+                // LINE said the session is gone, so the tokens are junk —
+                // dropping them costs nothing.  A transient failure leaves
+                // them in place for the watchdog's next attempt.
                 session.clear()
                 client = null
-                _auth.value = AuthState.LoggedOut
+                // recoverSession's Failed carries a real message; only bare
+                // cases (no client at all) fall back to a quiet LoggedOut.
+                if (_auth.value !is AuthState.Failed) _auth.value = AuthState.LoggedOut
             }
         }
     }
@@ -617,6 +622,14 @@ object LineRepository {
     private var reloginJob: Job? = null
 
     /**
+     * True only when LINE itself rejected the session — the stored tokens are
+     * junk and clearing them loses nothing.  A failed refresh that is merely
+     * unreachable (no network, timeout, LINE having a bad minute) leaves this
+     * false, which is what stops a transient blip from wiping a live session.
+     */
+    private var sessionConfirmedDead = false
+
+    /**
      * Whether a failed re-login is worth repeating.
      *
      * A rejected password is the user's problem and no amount of retrying will
@@ -646,7 +659,10 @@ object LineRepository {
             return@withLock lastRecoveryOk
         }
 
+        sessionConfirmedDead = false
+
         val current = client
+        var refreshErr: Throwable? = null
         if (current != null) {
             val refreshed = runCatching {
                 withContext(Dispatchers.IO) {
@@ -656,22 +672,45 @@ object LineRepository {
             }
             if (refreshed.isSuccess) {
                 Log.i(TAG, "access token refreshed")
+                // A recovery at startup lands here with Connecting still up —
+                // flip it or the splash just spins forever.
+                current.myProfile?.let { _auth.value = AuthState.LoggedIn(it) }
                 return@withLock recorded(true)
             }
-            Log.i(TAG, "refresh token rejected: ${refreshed.exceptionOrNull()}")
+            refreshErr = refreshed.exceptionOrNull()
+            Log.i(TAG, "refresh token rejected: $refreshErr")
         }
+        // Only an explicit rejection from LINE counts as dead.  Any other
+        // failure — unreachable host, timeout, mangled response — is transient
+        // and the stored tokens stay worth keeping.  No client to refresh
+        // with at all is treated as dead: there is nothing left to retry with.
+        sessionConfirmedDead = current == null ||
+            (refreshErr is LineServiceError && refreshErr.isSessionDead)
 
         if (!session.autoReloginEnabled) {
-            Log.i(TAG, "session dead and automatic re-login is switched off")
-            _auth.value = AuthState.Failed("Session expired. Please sign in again.")
+            if (sessionConfirmedDead) {
+                Log.i(TAG, "session dead and automatic re-login is switched off")
+                _auth.value = AuthState.Failed("Session expired. Please sign in again.")
+            } else {
+                Log.i(TAG, "session unreachable and automatic re-login is switched off")
+            }
             return@withLock recorded(false)
         }
 
         val email = credentials.email
         val password = credentials.password()
         if (email == null || password == null) {
-            Log.w(TAG, "session dead and no stored credentials — signing out")
-            _auth.value = AuthState.Failed("Session expired. Please sign in again.")
+            if (sessionConfirmedDead) {
+                Log.w(TAG, "session dead and no stored credentials — signing out")
+                _auth.value = AuthState.Failed("Session expired. Please sign in again.")
+            } else {
+                // Transient.  Credential-less users (QR sign-in) get the same
+                // background retry the stored-password path enjoys, driven by
+                // the still-living refresh token.
+                Log.w(TAG, "session unreachable with no stored credentials; retrying in the background")
+                if (_auth.value !is AuthState.LoggedIn) _auth.value = AuthState.Connecting
+                startReloginWatchdog()
+            }
             return@withLock recorded(false)
         }
 
@@ -737,11 +776,17 @@ object LineRepository {
             while (true) {
                 delay(wait)
                 if (_auth.value is AuthState.LoggedIn) return@launch
-                if (!session.autoReloginEnabled || !credentials.hasCredentials) return@launch
+                if (!session.autoReloginEnabled) return@launch
+                // Without a stored password a living refresh token is still a
+                // way back in, so only a session with neither is truly over.
+                if (!credentials.hasCredentials && session.refreshToken == null) return@launch
                 // This *is* the paced retry the grace window exists to enforce,
                 // so do not let the cached refusal answer on its behalf.
                 lastRecoveryAt = 0L
-                if (recoverSession()) return@launch
+                if (recoverSession()) {
+                    refreshChats()
+                    return@launch
+                }
                 // recoverSession decided the user is needed after all.
                 if (_auth.value is AuthState.Failed) return@launch
                 wait = (wait * 2).coerceAtMost(RELOGIN_RETRY_MAX_MS)
