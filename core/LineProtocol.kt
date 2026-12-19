@@ -13,8 +13,9 @@ import java.util.concurrent.TimeUnit
  *
  * Verified live against legy.line-apps.com (see recon/FINDINGS.md):
  *   - plain Thrift over HTTP, no legy AES wrap
- *   - TCompact for /S4, /SYNC5, /acct/*, /api/v4p/rs
- *   - TBinary still accepted on /api/v3/TalkService.do
+ *   - TCompact for /S4, /SYNC5, /acct/*
+ *   - TBinary for auth on /api/v3p/rs and /api/v3/TalkService.do
+ *     (/api/v4p/rs answers DESKTOPWIN with an empty body — Android-only now)
  *   - auth = X-Line-Access: <accessTokenV3 JWT>
  *
  * Reuses Thrift.kt (packCompact/unpackCompact, fields{}) and Crypto.kt
@@ -37,7 +38,7 @@ class LineProtocol(
         const val SQ_V1 = "/acct/lgn/sq/v1"
         const val SQ_LP = "/acct/lp/lgn/sq/v1"
         const val TALK = "/S4"
-        const val AUTH_V4 = "/api/v4p/rs"
+        const val AUTH_V3 = "/api/v3p/rs"   // loginV2/confirmE2EELogin (TBinary)
         const val TALK_V3 = "/api/v3/TalkService.do" // TBinary legacy path
         val APP_HEADER = "DESKTOPWIN\t$APP_VER\tWINDOWS\t$OS_VER"
         const val UA = "DESKTOP:WINDOWS:$OS_VER($APP_VER)"

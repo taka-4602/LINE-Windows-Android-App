@@ -83,7 +83,9 @@ class LineClient(
          */
         const val EP_OBS = "/oa/r/talk/m/reqseq"
 
-        const val EP_RS = "/api/v4p/rs"
+        // v4p is Android-only now: DESKTOPWIN gets a 200 with an empty body.
+        // v3p still serves us — same endpoint CHRLINE/linejs use for desktop.
+        const val EP_RS = "/api/v3p/rs"
         const val EP_TALK_DO = "/api/v3/TalkService.do"
 
         const val ERR_INVALID_LENGTH = 6
@@ -196,9 +198,10 @@ class LineClient(
         lhm: String = "POST", innerToken: String? = null,
     ): Any {
         // DESKTOPWIN posts plain thrift straight to legy; no AES wrap.
+        // Every caller here packs TBinary (auth paths are all v3-era).
         val req = Request.Builder()
             .url(HOST_LEGY + endpoint)
-            .post(data.toRequestBody(THRIFT_COMPACT))
+            .post(data.toRequestBody(THRIFT_BINARY))
             .baseHeaders(token = innerToken ?: authToken)
             .build()
         legyHttp.newCall(req).execute().use { resp ->

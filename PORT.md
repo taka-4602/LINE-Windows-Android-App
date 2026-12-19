@@ -41,6 +41,7 @@ is the Kotlin port of everything verified so far.
 - X-Line-Application: DESKTOPWIN\t26.6.0.4004\tWINDOWS\t10.0.26200-11NT
 - User-Agent: DESKTOP:WINDOWS:10.0.26200-11NT(26.6.0.4004)
 - X-LAP: 5, X-LPV: 1, x-lal: ja_JP, X-Line-Access: <JWT>
-- TCompact on /S4 /acct/* /api/v4p/rs; TBinary also OK on /api/v3/TalkService.do
+- TCompact on /S4 /acct/*; TBinary on auth: /api/v3p/rs, /api/v3/TalkService.do
+  (/api/v4p/rs is Android-only — DESKTOPWIN gets 200 + empty body)
 - getMessageBoxes/getPreviousMessagesV2WithRequest: request struct in field 2
 - Plain-text sendMessage is rejected (err 82) — always E2EE v2 chunks
